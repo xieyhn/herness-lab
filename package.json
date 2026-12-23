@@ -1,0 +1,24 @@
+{
+  "name": "harness-lab",
+  "type": "module",
+  "private": true,
+  "packageManager": "pnpm@11.7.0",
+  "scripts": {
+    "start": "node --import tsx/esm src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/cordis-plugin-include": "1.2.1",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.1"
+  },
+  "devDependencies": {
+    "@antfu/eslint-config": "^10.0.0",
+    "@types/node": "24.13.3",
+    "eslint": "^10.17.0",
+    "tsx": "4.23.13",
+    "typescript": "6.0.3"
+  }
+}

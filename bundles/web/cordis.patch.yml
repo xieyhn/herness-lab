@@ -1,0 +1,3 @@
+- id: system-prompt
+  config:
+    personaPrefix: 你是一个代码助手 Agent。

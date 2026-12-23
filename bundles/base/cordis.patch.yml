@@ -1,0 +1,12 @@
+- insert:
+    - id: llm
+      name: '@deepseek-ai/dsh-llm'
+      disabled: true
+
+    - id: system-prompt
+      name: ./src/plugins/system-prompt.ts
+      config:
+        personaPrefix: ''
+
+    - id: agent-loop
+      name: ./src/plugins/agent-loop.ts
