@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { AgentModel, AgentOptions } from '../agent-model.ts'
 import type { SessionHeaderMeta } from '../session-data.ts'
 import type { Session } from '../session.ts'
 import type { TurnBoundary } from '../turn-boundary.ts'
@@ -14,11 +15,15 @@ declare module '@deepseek-ai/cordis' {
 export interface CreateAgentOptions {
   sessionId: string
   meta?: SessionHeaderMeta
+  agentOptions?: AgentOptions
 }
 
 export interface Agent {
   readonly sessionId: string
   readonly session: Session
+
+  readonly options: AgentOptions
+  readonly model: AgentModel
 
   getPersonaPrefix: () => string
 }

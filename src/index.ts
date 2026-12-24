@@ -18,8 +18,46 @@ async function main() {
     if (!agents || !sessions)
       throw new Error('Agent 或 Session 服务不可用')
 
-    const handleA = await agents.create({ sessionId: 'A' })
+    let defaultModel = 'model-a'
+
+    const handleA = await agents.create({
+      sessionId: 'A',
+      agentOptions: {
+        provider: 'lab',
+
+        get model() {
+          return defaultModel
+        },
+      },
+    })
     const handleB = await agents.create({ sessionId: 'B' })
+
+    const modelA = handleA.agent.model
+
+    const firstSelection = modelA.current()
+
+    assert.deepEqual(firstSelection, {
+      provider: 'lab',
+      model: 'model-a',
+    })
+
+    assert.equal(handleB.agent.model.current(), undefined)
+
+    defaultModel = 'model-b'
+
+    const nextSelection = modelA.current()
+
+    assert.deepEqual(nextSelection, {
+      provider: 'lab',
+      model: 'model-b',
+    })
+
+    assert.equal(firstSelection.model, 'model-a')
+
+    assert.equal(handleA.agent.session.seq, 0)
+
+    console.log('第一次读取', firstSelection)
+    console.log('修改默认配置后', nextSelection)
 
     const sessionA = handleA.agent.session
     const sessionB = handleB.agent.session

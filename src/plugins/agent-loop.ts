@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentFactory, AgentHandle, CreateAgentOptions } from './agent.ts'
+import { AgentModel } from '../agent-model.ts'
 
 export const inject = [
   'agents',
@@ -18,7 +19,7 @@ export function apply(ctx: Context) {
 
   async function initializeAgent(
     ownerCtx: Context,
-    { sessionId, meta }: CreateAgentOptions,
+    { sessionId, meta, agentOptions = {} }: CreateAgentOptions,
   ): Promise<AgentHandle> {
     const data = await ctx.sessionData.create(sessionId, meta)
 
@@ -59,6 +60,9 @@ export function apply(ctx: Context) {
 
       const agent: Agent = {
         session,
+
+        options: agentOptions,
+        model: new AgentModel(agentOptions),
 
         get sessionId() {
           return session.id
