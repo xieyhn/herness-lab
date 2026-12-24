@@ -1,5 +1,12 @@
+export interface ModelSelection {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string
+}
+
 export type SessionEventInput
-  = | { type: 'turn/start', data: { turn: number } }
+  = | { type: 'model/selection', data: ModelSelection }
+    | { type: 'turn/start', data: { turn: number } }
     | { type: 'step/start', data: { turn: number, step: number } }
     | { type: 'user/message', data: { content: string } }
     | { type: 'assistant/message', data: { content: string } }

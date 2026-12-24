@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { advanceModelSelection } from './agent-model.ts'
 import { boot } from './boot.ts'
 import { readPatches } from './compose.ts'
 import { loadProfile } from './profile.ts'
@@ -20,47 +21,62 @@ async function main() {
 
     let defaultModel = 'model-a'
 
+    const agentOptions = {
+      provider: 'lab',
+
+      get model() {
+        return defaultModel
+      },
+    }
+
     const handleA = await agents.create({
       sessionId: 'A',
-      agentOptions: {
-        provider: 'lab',
-
-        get model() {
-          return defaultModel
-        },
-      },
-    })
-    const handleB = await agents.create({ sessionId: 'B' })
-
-    const modelA = handleA.agent.model
-
-    const firstSelection = modelA.current()
-
-    assert.deepEqual(firstSelection, {
-      provider: 'lab',
-      model: 'model-a',
+      agentOptions,
     })
 
-    assert.equal(handleB.agent.model.current(), undefined)
-
-    defaultModel = 'model-b'
-
-    const nextSelection = modelA.current()
-
-    assert.deepEqual(nextSelection, {
-      provider: 'lab',
-      model: 'model-b',
+    const handleB = await agents.create({
+      sessionId: 'B',
+      agentOptions,
     })
-
-    assert.equal(firstSelection.model, 'model-a')
-
-    assert.equal(handleA.agent.session.seq, 0)
-
-    console.log('第一次读取', firstSelection)
-    console.log('修改默认配置后', nextSelection)
 
     const sessionA = handleA.agent.session
     const sessionB = handleB.agent.session
+
+    const modelA = handleA.agent.model
+    const modelB = handleB.agent.model
+
+    const choice = {
+      provider: 'lab',
+      model: 'model-a',
+    }
+
+    assert.deepEqual(modelA.current(), choice)
+    assert.equal(sessionA.seq, 0)
+
+    modelA.select(choice)
+
+    assert.equal(sessionA.seq, 1)
+
+    modelA.select(choice)
+    assert.equal(sessionA.seq, 1)
+
+    defaultModel = 'model-b'
+
+    assert.deepEqual(modelA.current(), choice)
+
+    assert.equal(modelB.current()?.model, 'model-b')
+
+    assert.equal(sessionB.seq, 0)
+
+    const history = await sessionA.readEvents()
+
+    assert.deepEqual(
+      history.reduce(advanceModelSelection, null),
+      choice,
+    )
+
+    console.log('A', modelA.current())
+    console.log('B', modelB.current())
 
     const turn = agents.turnBoundaryOf(sessionA).lastTurn + 1
     const firstStep = { turn, step: 1 }

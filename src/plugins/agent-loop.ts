@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentFactory, AgentHandle, CreateAgentOptions } from './agent.ts'
-import { AgentModel } from '../agent-model.ts'
+import { advanceModelSelection, AgentModel } from '../agent-model.ts'
+import { SessionProjection } from '../session-projection.ts'
 
 export const inject = [
   'agents',
@@ -11,6 +12,7 @@ export const inject = [
 
 export function apply(ctx: Context) {
   const personaPrefix = ctx.personaPrefix
+  const modelSelections = new SessionProjection(ctx, null, advanceModelSelection)
 
   const agentDisposers = new Set<() => Promise<void>>()
   const pendingCreations = new Set<Promise<AgentHandle>>()
@@ -55,14 +57,20 @@ export function apply(ctx: Context) {
 
     try {
       const session = ctx.sessions.prepare(data)
+      const history = await session.readEvents()
 
-      await ctx.agents.prepareTurnBoundary(session)
+      ctx.agents.prepareTurnBoundary(session, history)
+      modelSelections.prepare(session, history)
 
       const agent: Agent = {
         session,
 
         options: agentOptions,
-        model: new AgentModel(agentOptions),
+        model: new AgentModel(
+          agentOptions,
+          session,
+          () => modelSelections.stateOf(session),
+        ),
 
         get sessionId() {
           return session.id
