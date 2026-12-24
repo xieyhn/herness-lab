@@ -1,19 +1,133 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent, AgentFactory, AgentHandle, CreateAgentOptions } from './agent.ts'
 
-export const inject = ['personaPrefix']
-
-export interface AgentLoop {
-  getPrompt: () => string
-}
+export const inject = [
+  'agents',
+  'sessions',
+  'sessionData',
+  'personaPrefix',
+]
 
 export function apply(ctx: Context) {
-  const personaPrefix: string = ctx.get('personaPrefix')
+  const personaPrefix = ctx.personaPrefix
 
-  const agentLoop: AgentLoop = {
-    getPrompt() {
-      return personaPrefix
+  const agentDisposers = new Set<() => Promise<void>>()
+  const pendingCreations = new Set<Promise<AgentHandle>>()
+
+  let acceptingAgents = true
+
+  async function initializeAgent(
+    ownerCtx: Context,
+    { sessionId, meta }: CreateAgentOptions,
+  ): Promise<AgentHandle> {
+    const data = await ctx.sessionData.create(sessionId, meta)
+
+    let detachSession: (() => void) | undefined
+    let detachAgent: (() => void) | undefined
+    let unbindOwner: (() => Promise<void>) | undefined
+
+    let closePromise: Promise<void> | undefined
+
+    async function closeResources() {
+      try {
+        await data.close()
+      }
+      finally {
+        detachAgent?.()
+        detachSession?.()
+        agentDisposers.delete(disposeAgent)
+      }
+    }
+
+    function closeOnce() {
+      return closePromise ??= closeResources()
+    }
+
+    async function disposeAgent() {
+      try {
+        await closeOnce()
+      }
+      finally {
+        await unbindOwner?.()
+      }
+    }
+
+    try {
+      const session = ctx.sessions.prepare(data)
+
+      const agent: Agent = {
+        session,
+
+        get sessionId() {
+          return session.id
+        },
+
+        getPersonaPrefix: () => personaPrefix,
+      }
+
+      await data.flush()
+
+      if (!acceptingAgents)
+        throw new Error(`AgentLoop 正在卸载`)
+
+      unbindOwner = ownerCtx.effect(
+        () => closeOnce,
+        `agentLoop.lifecycle(${sessionId})`,
+      )
+
+      agentDisposers.add(disposeAgent)
+      detachSession = ctx.sessions.enter(session)
+      ctx.sessions.announce(session)
+
+      detachAgent = ctx.agents.enter(agent)
+
+      return {
+        agent,
+        dispose: disposeAgent,
+      }
+    }
+    catch (error) {
+      try {
+        await disposeAgent()
+      }
+      catch (cleanupError) {
+        throw new AggregateError(
+          [error, cleanupError],
+          '创建 Agent 和回滚均失败',
+        )
+      }
+      throw error
+    }
+  }
+
+  const factory: AgentFactory = {
+    async createAgent(ownerCtx, options) {
+      if (!acceptingAgents)
+        throw new Error('AgentLoop 正在卸载')
+
+      const creation = initializeAgent(ownerCtx, options)
+
+      pendingCreations.add(creation)
+
+      try {
+        return await creation
+      }
+      finally {
+        pendingCreations.delete(creation)
+      }
     },
   }
 
-  ctx.provide('agentLoop', agentLoop)
+  ctx.effect(() =>
+    async () => {
+      acceptingAgents = false
+
+      await Promise.allSettled(pendingCreations)
+      await Promise.all([...agentDisposers].map(disposeAgent => disposeAgent()))
+    }, 'agentLoop.disposeAgents()')
+
+  ctx.effect(
+    () => ctx.agents.setFactory(factory),
+    'agentLoop.setFactory()',
+  )
 }

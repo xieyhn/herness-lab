@@ -1,4 +1,13 @@
 - insert:
+    - id: session-data
+      name: ./src/plugins/memory-session-data.ts
+
+    - id: session
+      name: ./src/plugins/session-store.ts
+
+    - id: agent
+      name: ./src/plugins/agent.ts
+
     - id: llm
       name: '@deepseek-ai/dsh-llm'
       disabled: true

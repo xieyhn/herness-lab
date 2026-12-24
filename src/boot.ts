@@ -28,11 +28,11 @@ export async function boot(patches: PatchOptions[]): Promise<Context> {
 
     await ctx.plugin(Loader)
 
-    const rootId = await mountRootInclude(ctx, patches)
+    const rootEntryPath = await mountRootInclude(ctx, patches)
 
     await ctx.loader.await()
 
-    auditStartupEntries(inspectEntries(ctx), rootId)
+    auditStartupEntries(inspectEntries(ctx), rootEntryPath)
 
     return ctx
   }

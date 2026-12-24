@@ -62,13 +62,13 @@ function describeEntry(entry: EntryInspection): string {
 
 export function auditStartupEntries(
   entries: EntryInspection[],
-  rootId: string,
+  rootEntryPath: string,
   warn: (message: string) => void = console.warn,
 ) {
-  const root = entries.find(entry => entry.path === rootId)
+  const root = entries.find(entry => entry.path === rootEntryPath)
 
   if (!root)
-    throw new Error(`启动失败，找不到根配置条目 ${rootId}`)
+    throw new Error(`启动失败，找不到根配置条目 ${rootEntryPath}`)
 
   const inactive = entries.filter((entry) => {
     return entry.state !== 'ACTIVE' && (entry === root || entry.state !== 'DISABLED')
