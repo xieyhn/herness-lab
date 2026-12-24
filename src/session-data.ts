@@ -8,21 +8,22 @@ export interface ModelSelection {
 
 export type InboxTarget = 'next-turn' | 'next-step'
 
-export interface InboxInsertion {
+export interface InboxSplice {
   readonly target: InboxTarget
   readonly start: number
+  readonly removedCount?: number
   readonly inserted: readonly UserMessage[]
 }
 
 export type SessionEventInput
-  = | { type: 'agent/inbox/spliced', data: InboxInsertion }
+  = | { type: 'agent/inbox/spliced', data: InboxSplice }
     | { type: 'model/selection', data: ModelSelection }
     | { type: 'turn/start', data: { turn: number } }
     | { type: 'step/start', data: { turn: number, step: number } }
     | { type: 'user/message', data: UserMessage }
     | { type: 'assistant/message', data: { content: string } }
     | { type: 'step/end', data: { turn: number, step: number } }
-    | { type: 'turn/end', data: { turn: number, reason: 'completed' | 'aborted' } }
+    | { type: 'turn/end', data: { turn: number, reason: 'completed' | 'aborted' | 'error' } }
 
 export type SessionEvent = SessionEventInput & {
   readonly seq: number

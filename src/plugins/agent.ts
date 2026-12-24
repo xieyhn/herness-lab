@@ -21,6 +21,13 @@ declare module '@deepseek-ai/cordis' {
         message: UserMessage
       },
     ) => void
+    'agent/inbox/claimed': (
+      payload: {
+        agent: Agent
+        message: UserMessage
+        turn: number
+      },
+    ) => void
   }
 }
 

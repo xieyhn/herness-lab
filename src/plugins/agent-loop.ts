@@ -87,6 +87,18 @@ export function apply(ctx: Context) {
               ctx.logger.warn(`入队通知失败`, error)
             }
           },
+          (message, turn) => {
+            try {
+              ctx.emit('agent/inbox/claimed', {
+                agent,
+                message,
+                turn,
+              })
+            }
+            catch (error) {
+              ctx.logger.warn(`领取通知失败`, error)
+            }
+          },
         ),
 
         get sessionId() {
