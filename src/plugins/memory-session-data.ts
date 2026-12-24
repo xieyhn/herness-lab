@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionData, SessionDataService, SessionEvent, SessionHeader } from '../session-data.ts'
+import { frozenSnapshot } from '../snapshot.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -17,11 +18,11 @@ class MemorySessionData implements SessionData {
   }
 
   append(events: readonly SessionEvent[]) {
-    this.events.push(...structuredClone(events))
+    this.events.push(...frozenSnapshot(events))
   }
 
   async readEvents() {
-    return structuredClone(this.events)
+    return Object.freeze([...this.events])
   }
 
   flush() {

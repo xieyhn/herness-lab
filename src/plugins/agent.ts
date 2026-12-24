@@ -1,8 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { AgentInbox } from '../agent-inbox.ts'
 import type { AgentModel, AgentOptions } from '../agent-model.ts'
 import type { SessionEvent, SessionHeaderMeta } from '../session-data.ts'
 import type { Session } from '../session.ts'
 import type { TurnBoundary } from '../turn-boundary.ts'
+import type { UserMessage } from '../user-message.ts'
 import { Service } from '@deepseek-ai/cordis'
 import { SessionProjection } from '../session-projection.ts'
 import { advanceTurnBoundary, initialTurnBoundary } from '../turn-boundary.ts'
@@ -10,6 +12,15 @@ import { advanceTurnBoundary, initialTurnBoundary } from '../turn-boundary.ts'
 declare module '@deepseek-ai/cordis' {
   interface Context {
     agents: AgentRegistry
+  }
+
+  interface Events {
+    'agent/inbox/inserted': (
+      payload: {
+        agent: Agent
+        message: UserMessage
+      },
+    ) => void
   }
 }
 
@@ -25,6 +36,8 @@ export interface Agent {
 
   readonly options: AgentOptions
   readonly model: AgentModel
+
+  readonly inbox: AgentInbox
 
   getPersonaPrefix: () => string
 }

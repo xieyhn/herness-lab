@@ -1,14 +1,25 @@
+import type { UserMessage } from './user-message.ts'
+
 export interface ModelSelection {
   readonly provider: string
   readonly model: string
   readonly reasoningEffort?: string
 }
 
+export type InboxTarget = 'next-turn' | 'next-step'
+
+export interface InboxInsertion {
+  readonly target: InboxTarget
+  readonly start: number
+  readonly inserted: readonly UserMessage[]
+}
+
 export type SessionEventInput
-  = | { type: 'model/selection', data: ModelSelection }
+  = | { type: 'agent/inbox/spliced', data: InboxInsertion }
+    | { type: 'model/selection', data: ModelSelection }
     | { type: 'turn/start', data: { turn: number } }
     | { type: 'step/start', data: { turn: number, step: number } }
-    | { type: 'user/message', data: { content: string } }
+    | { type: 'user/message', data: UserMessage }
     | { type: 'assistant/message', data: { content: string } }
     | { type: 'step/end', data: { turn: number, step: number } }
     | { type: 'turn/end', data: { turn: number, reason: 'completed' | 'aborted' } }

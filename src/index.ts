@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { advanceInbox, initialInbox } from './agent-inbox.ts'
 import { advanceModelSelection } from './agent-model.ts'
 import { boot } from './boot.ts'
 import { readPatches } from './compose.ts'
 import { loadProfile } from './profile.ts'
 import { advanceTurnBoundary, initialTurnBoundary } from './turn-boundary.ts'
+import { createUserMessage } from './user-message.ts'
 
 async function main() {
   const patches = loadProfile('web').layers.flatMap(
@@ -97,7 +99,7 @@ async function main() {
 
     sessionA.append({
       type: 'user/message',
-      data: { content: '你好' },
+      data: createUserMessage('你好'),
     })
 
     sessionA.append({
@@ -158,6 +160,63 @@ async function main() {
         reason: 'aborted',
       },
     })
+
+    const inbox = handleA.agent.inbox
+
+    const task = createUserMessage('检查登录流程')
+    const extra = createUserMessage('优先检查验证码')
+
+    const beforeInboxSeq = sessionA.seq
+    const insertedIds: string[] = []
+
+    ctx.on('agent/inbox/inserted', ({ agent, message }) => {
+      if (agent === handleA.agent)
+        insertedIds.push(message.id)
+    })
+
+    inbox.append('next-turn', task)
+    inbox.append('next-step', extra)
+
+    assert.deepEqual(inbox.nextTurn, [task])
+    assert.deepEqual(inbox.nextStep, [extra])
+
+    assert.deepEqual(insertedIds, [task.id, extra.id])
+
+    assert.equal(handleB.agent.inbox.nextTurn.length, 0)
+
+    assert.throws(
+      () => inbox.append('next-step', task),
+      /已在队列中/,
+    )
+
+    const events = await sessionA.readEvents()
+
+    assert.deepEqual(
+      events.slice(beforeInboxSeq).map(event => event.type),
+      [
+        'agent/inbox/spliced',
+        'agent/inbox/spliced',
+      ],
+    )
+
+    const replayedInbox = events.reduce(
+      advanceInbox,
+      initialInbox,
+    )
+
+    assert.deepEqual(
+      replayedInbox['next-turn'],
+      inbox.nextTurn,
+    )
+
+    assert.deepEqual(
+      replayedInbox['next-step'],
+      inbox.nextStep,
+    )
+
+    assert.equal(insertedIds.length, 2)
+
+    console.log('Inbox', replayedInbox)
 
     await handleA.dispose()
     await handleB.dispose()

@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionData, SessionEvent, SessionEventInput } from './session-data.ts'
+import { frozenSnapshot } from './snapshot.ts'
 
 export interface SessionRegistration {
   readonly session: Session
@@ -45,14 +46,14 @@ export class Session {
     return registration
   }
 
+  append<T extends SessionEventInput>(input: T): Extract<SessionEvent, { type: T['type'] }>
   append(input: SessionEventInput): SessionEvent {
     this.requireWritableRegistration()
 
-    const snapshot = structuredClone(input)
-
-    Object.freeze(snapshot.data)
+    const snapshot = frozenSnapshot(input)
 
     // 两次 requireWritableRegistration 执行可以避免 structuredClone 内部产生一些副作用 （getter）
+    // 情况很少
     const registration = this.requireWritableRegistration()
 
     const event = Object.freeze({

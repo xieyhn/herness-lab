@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentFactory, AgentHandle, CreateAgentOptions } from './agent.ts'
+import { advanceInbox, AgentInbox, initialInbox } from '../agent-inbox.ts'
 import { advanceModelSelection, AgentModel } from '../agent-model.ts'
 import { SessionProjection } from '../session-projection.ts'
 
@@ -13,6 +14,7 @@ export const inject = [
 export function apply(ctx: Context) {
   const personaPrefix = ctx.personaPrefix
   const modelSelections = new SessionProjection(ctx, null, advanceModelSelection)
+  const inboxes = new SessionProjection(ctx, initialInbox, advanceInbox)
 
   const agentDisposers = new Set<() => Promise<void>>()
   const pendingCreations = new Set<Promise<AgentHandle>>()
@@ -61,15 +63,30 @@ export function apply(ctx: Context) {
 
       ctx.agents.prepareTurnBoundary(session, history)
       modelSelections.prepare(session, history)
+      inboxes.prepare(session, history)
 
       const agent: Agent = {
         session,
 
         options: agentOptions,
+
         model: new AgentModel(
           agentOptions,
           session,
           () => modelSelections.stateOf(session),
+        ),
+
+        inbox: new AgentInbox(
+          session,
+          () => inboxes.stateOf(session),
+          (message) => {
+            try {
+              ctx.emit('agent/inbox/inserted', { agent, message })
+            }
+            catch (error) {
+              ctx.logger.warn(`入队通知失败`, error)
+            }
+          },
         ),
 
         get sessionId() {
