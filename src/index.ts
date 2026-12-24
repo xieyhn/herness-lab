@@ -18,68 +18,55 @@ async function main() {
     if (!agents || !sessions)
       throw new Error('Agent 或 Session 服务不可用')
 
-    const cwd = process.cwd()
+    const handleA = await agents.create({ sessionId: 'A' })
+    const handleB = await agents.create({ sessionId: 'B' })
 
-    const handle = await agents.create({
-      sessionId: 'A',
-      meta: { cwd },
-    })
+    const sessionA = handleA.agent.session
+    const sessionB = handleB.agent.session
 
-    const { session } = handle.agent
-
-    assert.equal(session.header.cwd, cwd)
-    assert.equal(session.seq, 0)
-
-    let boundary = initialTurnBoundary
-
-    ctx.on('session/event', (source, event) => {
-      if (source === session)
-        boundary = advanceTurnBoundary(boundary, event)
-    })
-
-    const turn = boundary.lastTurn + 1
+    const turn = agents.turnBoundaryOf(sessionA).lastTurn + 1
     const firstStep = { turn, step: 1 }
 
-    session.append({
+    sessionA.append({
       type: 'turn/start',
       data: { turn },
     })
 
-    session.append({
+    sessionA.append({
       type: 'step/start',
       data: firstStep,
     })
 
-    const boundaryBeforeMessages = boundary
+    const boundaryBeforeMessages = agents.turnBoundaryOf(sessionA)
 
-    session.append({
+    assert.equal(agents.turnBoundaryOf(sessionB).lastTurn, 0)
+
+    sessionA.append({
       type: 'user/message',
       data: { content: '你好' },
     })
 
-    session.append({
+    sessionA.append({
       type: 'assistant/message',
       data: { content: '你好！' },
     })
 
-    assert.equal(boundary, boundaryBeforeMessages)
+    sessionB.append({
+      type: 'turn/start',
+      data: { turn: 1 },
+    })
 
-    session.append({
+    assert.equal(
+      agents.turnBoundaryOf(sessionA),
+      boundaryBeforeMessages,
+    )
+
+    sessionA.append({
       type: 'step/end',
       data: firstStep,
     })
 
-    assert.deepEqual(boundary, {
-      lastTurn: 1,
-      openTurnStartSeq: 0,
-      lastStepStartSeq: 1,
-      lastStepBoundary: {
-        kind: 'end',
-        seq: 4,
-      },
-    })
-
-    session.append({
+    sessionA.append({
       type: 'turn/end',
       data: {
         turn,
@@ -87,24 +74,39 @@ async function main() {
       },
     })
 
-    assert.equal(boundary.openTurnStartSeq, null)
-    assert.equal(boundary.lastTurn, 1)
+    const boundaryA = agents.turnBoundaryOf(sessionA)
+    const boundaryB = agents.turnBoundaryOf(sessionB)
 
-    console.log('第一轮结束', boundary)
-    console.log('下一轮编号', boundary.lastTurn + 1)
+    assert.equal(boundaryA.openTurnStartSeq, null)
+    assert.equal(boundaryB.openTurnStartSeq, 0)
 
-    const events = await session.readEvents()
+    console.log('A', boundaryA)
+    console.log('B', boundaryB)
 
-    const replayedBoundary = events.reduce(
-      advanceTurnBoundary,
-      initialTurnBoundary,
-    )
+    for (const session of [sessionA, sessionB]) {
+      const events = await session.readEvents()
 
-    assert.deepEqual(replayedBoundary, boundary)
+      const replayedBoundary = events.reduce(
+        advanceTurnBoundary,
+        initialTurnBoundary,
+      )
 
-    console.log('历史回放得到的状态', replayedBoundary)
+      assert.deepEqual(
+        agents.turnBoundaryOf(session),
+        replayedBoundary,
+      )
+    }
 
-    await handle.dispose()
+    sessionB.append({
+      type: 'turn/end',
+      data: {
+        turn: 1,
+        reason: 'aborted',
+      },
+    })
+
+    await handleA.dispose()
+    await handleB.dispose()
   }
   finally {
     await ctx.fiber.dispose()

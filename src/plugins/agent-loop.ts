@@ -55,6 +55,8 @@ export function apply(ctx: Context) {
     try {
       const session = ctx.sessions.prepare(data)
 
+      await ctx.agents.prepareTurnBoundary(session)
+
       const agent: Agent = {
         session,
 
