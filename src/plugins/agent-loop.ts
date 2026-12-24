@@ -21,6 +21,15 @@ export function apply(ctx: Context) {
 
   let acceptingAgents = true
 
+  function notifyInbox(send: () => void) {
+    try {
+      send()
+    }
+    catch (error) {
+      ctx.logger.warn(`Inbox 通知失败`, error)
+    }
+  }
+
   async function initializeAgent(
     ownerCtx: Context,
     { sessionId, meta, agentOptions = {} }: CreateAgentOptions,
@@ -79,25 +88,28 @@ export function apply(ctx: Context) {
         inbox: new AgentInbox(
           session,
           () => inboxes.stateOf(session),
-          (message) => {
-            try {
-              ctx.emit('agent/inbox/inserted', { agent, message })
-            }
-            catch (error) {
-              ctx.logger.warn(`入队通知失败`, error)
-            }
-          },
-          (message, turn) => {
-            try {
+          {
+            inserted: message => notifyInbox(() => {
+              ctx.emit('agent/inbox/inserted', {
+                agent,
+                message,
+              })
+            }),
+
+            claimed: (message, turn) => notifyInbox(() => {
               ctx.emit('agent/inbox/claimed', {
                 agent,
                 message,
                 turn,
               })
-            }
-            catch (error) {
-              ctx.logger.warn(`领取通知失败`, error)
-            }
+            }),
+
+            discarded: message => notifyInbox(() => {
+              ctx.emit('agent/inbox/discarded', {
+                agent,
+                message,
+              })
+            }),
           },
         ),
 

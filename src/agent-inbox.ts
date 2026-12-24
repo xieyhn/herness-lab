@@ -12,6 +12,12 @@ export interface InboxState {
   readonly pendingClaims: readonly UserMessage[]
 }
 
+interface InboxNotifications {
+  inserted: (message: UserMessage) => void
+  claimed: (message: UserMessage, turn: number) => void
+  discarded: (message: UserMessage) => void
+}
+
 export const initialInbox = frozenSnapshot<InboxState>({
   queues: {
     'next-turn': [],
@@ -87,25 +93,41 @@ export function advanceInbox(
     return state
 
   const { queues, removed } = applySplice(state.queues, event.data)
-  const pendingClaims = removed.length
-    ? Object.freeze([
-        ...state.pendingClaims,
-        ...removed,
-      ])
-    : state.pendingClaims
+
+  // 纯插入操作
+  if (!removed.length)
+    return Object.freeze({ ...state, queues })
+
+  // 主动撤回
+  if (event.data.outcome === 'canceled') {
+    const discardedIds = new Set(removed.map(message => message.id))
+
+    for (const { id } of event.data.inserted)
+      discardedIds.delete(id)
+
+    const pendingClaims = state.pendingClaims.filter(
+      message => !discardedIds.has(message.id),
+    )
+
+    return Object.freeze({
+      queues,
+      pendingClaims: Object.freeze(pendingClaims),
+    })
+  }
 
   return Object.freeze({
     queues,
-    pendingClaims,
+    pendingClaims: Object.freeze(state.pendingClaims.concat(removed)),
   })
 }
 
 export class AgentInbox {
+  private currentClaimDiscarded = false
+
   constructor(
     private readonly session: Session,
     private readonly readState: () => InboxState,
-    private readonly notifyInserted: (message: UserMessage) => void,
-    private readonly notifyClaimed: (message: UserMessage, turn: number) => void,
+    private readonly notify: InboxNotifications,
   ) {}
 
   get nextTurn() {
@@ -134,8 +156,13 @@ export class AgentInbox {
       data: change,
     })
 
+    if (change.outcome === 'canceled') {
+      for (const message of removed)
+        this.notify.discarded(message)
+    }
+
     for (const message of event.data.inserted)
-      this.notifyInserted(message)
+      this.notify.inserted(message)
 
     return removed
   }
@@ -158,19 +185,65 @@ export class AgentInbox {
     })
   }
 
+  private discard(
+    target: InboxTarget,
+    start: number,
+    removedCount: number,
+  ) {
+    if (removedCount === 0)
+      return
+
+    this.commitSplice({
+      target,
+      start,
+      removedCount,
+      inserted: [],
+      outcome: 'canceled',
+    })
+  }
+
+  remove(messageId: UserMessage['id']) {
+    const { queues } = this.readState()
+
+    for (const target of ['next-turn', 'next-step'] as const) {
+      const index = queues[target].findIndex(message => message.id === messageId)
+
+      if (index === -1)
+        continue
+
+      this.discard(target, index, 1)
+
+      return true
+    }
+
+    return false
+  }
+
+  clear() {
+    this.currentClaimDiscarded = true
+
+    this.discard('next-step', 0, this.nextStep.length)
+    this.discard('next-turn', 0, this.nextTurn.length)
+  }
+
   claim(boundary: InboxTarget, turn: number) {
+    this.currentClaimDiscarded = false
+
     const batch = this.take('next-step')
 
     if (boundary === 'next-turn')
       batch.push(...this.take('next-turn'))
 
     for (const message of batch)
-      this.notifyClaimed(message, turn)
+      this.notify.claimed(message, turn)
 
     return batch
   }
 
   returnClaims() {
+    if (this.currentClaimDiscarded)
+      return
+
     const { queues, pendingClaims } = this.readState()
 
     if (!pendingClaims.length)

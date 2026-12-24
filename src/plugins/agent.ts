@@ -28,6 +28,12 @@ declare module '@deepseek-ai/cordis' {
         turn: number
       },
     ) => void
+    'agent/inbox/discarded': (
+      payload: {
+        agent: Agent
+        message: UserMessage
+      },
+    ) => void
   }
 }
 

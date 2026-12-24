@@ -5,56 +5,50 @@ import { readPatches } from './compose.ts'
 import { loadProfile } from './profile.ts'
 import { createUserMessage } from './user-message.ts'
 
-function verifyInbox({ session, inbox }: Agent) {
+function verifyInboxCancellation({ session, inbox }: Agent) {
   const turn = 1
-  const step = { turn, step: 1 }
 
-  // 验证新 Turn 的消息领取规则
   const task = createUserMessage('检查登录流程')
+  const queued = createUserMessage('检查注册流程')
+  const withdrawn = createUserMessage('检查支付流程')
   const hint = createUserMessage('优先检查验证码')
-  const followup = createUserMessage('再检查注册流程')
 
   inbox.append('next-turn', task)
-  inbox.append('next-turn', followup)
-  inbox.append('next-step', hint)
+  inbox.append('next-turn', queued)
+  inbox.append('next-turn', withdrawn)
 
   session.append({
     type: 'turn/start',
     data: { turn },
   })
 
-  const batch = inbox.claim('next-turn', turn)
+  inbox.claim('next-turn', turn)
+  inbox.append('next-step', hint)
 
-  assert.deepEqual(batch, [hint, task])
-  assert.deepEqual(inbox.nextTurn, [followup])
+  // 撤回排队中的消息
+  assert.equal(inbox.remove(withdrawn.id), true)
 
-  // 验证 Step 开始后确认领取
-  session.append({ type: 'step/start', data: step })
+  // 已领取的消息无法通过 remove 撤回
+  assert.equal(inbox.remove(task.id), false)
 
-  for (const message of batch)
-    session.append({ type: 'user/message', data: message })
+  assert.deepEqual(inbox.nextTurn, [queued])
 
-  const guidance = createUserMessage('只看短信验证码')
+  // 用户清空全部消息
+  inbox.clear()
 
-  inbox.append('next-step', guidance)
-
-  session.append({ type: 'step/end', data: step })
-
-  // 验证同一 Turn 后续 Step 的领取规则
-  const nextBatch = inbox.claim('next-step', turn)
-
-  assert.deepEqual(nextBatch, [guidance])
-  assert.deepEqual(inbox.nextStep, [])
-
-  // 模拟第二个 Step 准备失败
+  // 模拟取消后的异常处理
   inbox.returnClaims()
+
+  assert.deepEqual(inbox.nextStep, [])
+  assert.deepEqual(inbox.nextTurn, [])
 
   session.append({
     type: 'turn/end',
-    data: { turn, reason: 'error' },
+    data: {
+      turn,
+      reason: 'aborted',
+    },
   })
-
-  assert.deepEqual(inbox.nextTurn, [guidance, followup])
 }
 
 async function main() {
@@ -69,9 +63,9 @@ async function main() {
       sessionId: 'inbox',
     })
 
-    verifyInbox(agent)
+    verifyInboxCancellation(agent)
 
-    console.log('Inbox 领取、确认和退回验证通过')
+    console.log('验证通过')
   }
   finally {
     await ctx.fiber.dispose()

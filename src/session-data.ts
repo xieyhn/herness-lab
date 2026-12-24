@@ -12,6 +12,7 @@ export interface InboxSplice {
   readonly target: InboxTarget
   readonly start: number
   readonly removedCount?: number
+  readonly outcome?: 'canceled'
   readonly inserted: readonly UserMessage[]
 }
 
