@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { SessionData } from '../session-data.ts'
+import type { SessionData, SessionEvent } from '../session-data.ts'
+import type { SessionRegistration } from '../session.ts'
 import { Service } from '@deepseek-ai/cordis'
 import { Session } from '../session.ts'
 
@@ -10,14 +11,9 @@ declare module '@deepseek-ai/cordis' {
 
   interface Events {
     'session/created': (session: Session) => void
+    'session/event': (session: Session, event: SessionEvent) => void
     'session/disposed': (session: Session) => void
   }
-}
-
-interface SessionRegistration {
-  readonly session: Session
-  announcement: 'pending' | 'dispatching' | 'complete' | 'failed'
-  detachRequested: boolean
 }
 
 export default class SessionStore extends Service {
@@ -41,12 +37,7 @@ export default class SessionStore extends Service {
 
     this.assertIdAvailable(id)
 
-    return new Session(data, (session) => {
-      const registration = this.registrationsById.get(id)
-
-      return registration?.session === session
-        && registration.announcement === 'complete'
-    })
+    return new Session(data, () => this.registrationsById.get(id))
   }
 
   enter(session: Session): () => void {
@@ -56,14 +47,17 @@ export default class SessionStore extends Service {
 
     const registration: SessionRegistration = {
       session,
+      eventContext: this.ctx,
       announcement: 'pending',
+      publishingEvent: false,
       detachRequested: false,
+      detach: () => this.detach(registration),
     }
 
     this.registrationsById.set(id, registration)
 
     return () => {
-      if (registration.announcement === 'dispatching') {
+      if (registration.announcement === 'dispatching' || registration.publishingEvent) {
         registration.detachRequested = true
         return
       }

@@ -1,7 +1,9 @@
 export type SessionEventInput
   = | { type: 'turn/start', data: { turn: number } }
+    | { type: 'step/start', data: { turn: number, step: number } }
     | { type: 'user/message', data: { content: string } }
     | { type: 'assistant/message', data: { content: string } }
+    | { type: 'step/end', data: { turn: number, step: number } }
     | { type: 'turn/end', data: { turn: number, reason: 'completed' | 'aborted' } }
 
 export type SessionEvent = SessionEventInput & {
