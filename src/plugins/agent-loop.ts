@@ -1,7 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, AgentFactory, AgentHandle, CreateAgentOptions, ResumeAgentOptions } from './agent.ts'
-import { advanceInbox, AgentInbox, initialInbox } from '../agent-inbox.ts'
-import { advanceModelSelection, AgentModel } from '../agent-model.ts'
+import type { AgentFactory, AgentHandle, CreateAgentOptions, ResumeAgentOptions } from './agent.ts'
+import { advanceInbox, initialInbox } from '../agent-inbox.ts'
+import { advanceModelSelection } from '../agent-model.ts'
+import { AgentRuntime } from '../agent-runtime.ts'
 import { SessionProjection } from '../session-projection.ts'
 
 type AgentRequest
@@ -22,7 +23,6 @@ export const inject = [
 ]
 
 export function apply(ctx: Context) {
-  const personaPrefix = ctx.personaPrefix
   const modelSelections = new SessionProjection(ctx, null, advanceModelSelection)
   const inboxes = new SessionProjection(ctx, initialInbox, advanceInbox)
 
@@ -30,15 +30,6 @@ export function apply(ctx: Context) {
   const pendingStarts = new Set<Promise<AgentHandle>>()
 
   let acceptingAgents = true
-
-  function notifyInbox(send: () => void) {
-    try {
-      send()
-    }
-    catch (error) {
-      ctx.logger.warn(`Inbox 通知失败`, error)
-    }
-  }
 
   async function initializeAgent(
     ownerCtx: Context,
@@ -53,22 +44,36 @@ export function apply(ctx: Context) {
     let detachSession: (() => void) | undefined
     let detachAgent: (() => void) | undefined
     let unbindOwner: (() => Promise<void>) | undefined
-
+    let runtime: AgentRuntime | undefined
     let closePromise: Promise<void> | undefined
 
     async function closeResources() {
       try {
-        await data.close()
+        await runtime?.shutdown()
       }
       finally {
-        detachAgent?.()
-        detachSession?.()
-        agentDisposers.delete(disposeAgent)
+        try {
+          await data.close()
+        }
+        finally {
+          detachAgent?.()
+          detachSession?.()
+          agentDisposers.delete(disposeAgent)
+        }
       }
     }
 
     function closeOnce() {
-      return closePromise ??= closeResources()
+      if (closePromise)
+        return closePromise
+
+      const done = Promise.withResolvers<void>()
+
+      closePromise = done.promise
+
+      closeResources().then(done.resolve, done.reject)
+
+      return closePromise
     }
 
     async function disposeAgent() {
@@ -83,59 +88,21 @@ export function apply(ctx: Context) {
     try {
       const { session, history } = await ctx.sessions.prepare(data, request.mode)
 
-      await data.flush()
       ctx.agents.prepareTurnBoundary(session, history)
       modelSelections.prepare(session, history)
       inboxes.prepare(session, history)
 
-      const agent: Agent = {
+      const agent = new AgentRuntime(
+        ctx,
         session,
-
-        options: agentOptions,
-
-        model: new AgentModel(
-          agentOptions,
-          session,
-          () => modelSelections.stateOf(session),
-        ),
-
-        inbox: new AgentInbox(
-          session,
-          () => inboxes.stateOf(session),
-          {
-            inserted: message => notifyInbox(() => {
-              ctx.emit('agent/inbox/inserted', {
-                agent,
-                message,
-              })
-            }),
-
-            claimed: (message, turn) => notifyInbox(() => {
-              ctx.emit('agent/inbox/claimed', {
-                agent,
-                message,
-                turn,
-              })
-            }),
-
-            discarded: message => notifyInbox(() => {
-              ctx.emit('agent/inbox/discarded', {
-                agent,
-                message,
-              })
-            }),
-          },
-        ),
-
-        get sessionId() {
-          return session.id
+        agentOptions,
+        {
+          modelSelection: () => modelSelections.stateOf(session),
+          inbox: () => inboxes.stateOf(session),
         },
+      )
 
-        getPersonaPrefix: () => personaPrefix,
-      }
-
-      if (!acceptingAgents)
-        throw new Error(`AgentLoop 正在卸载`)
+      runtime = agent
 
       unbindOwner = ownerCtx.effect(
         () => closeOnce,
@@ -144,17 +111,30 @@ export function apply(ctx: Context) {
 
       agentDisposers.add(disposeAgent)
 
-      detachSession = ctx.sessions.enter(session)
-      ctx.sessions.announce(session)
+      return await agent.runMaintenance(async (signal) => {
+        await data.flush()
 
-      agent.inbox.restoreInterrupted()
+        signal.throwIfAborted()
 
-      detachAgent = ctx.agents.enter(agent)
+        if (!acceptingAgents)
+          throw new Error(`AgentLoop 正在卸载`)
 
-      return {
-        agent,
-        dispose: disposeAgent,
-      }
+        detachSession = ctx.sessions.enter(session)
+        ctx.sessions.announce(session)
+
+        signal.throwIfAborted()
+
+        agent.inbox.restoreInterrupted()
+
+        signal.throwIfAborted()
+
+        detachAgent = ctx.agents.enter(agent)
+
+        return {
+          agent,
+          dispose: disposeAgent,
+        }
+      })
     }
     catch (error) {
       try {

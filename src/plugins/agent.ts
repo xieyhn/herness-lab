@@ -54,10 +54,11 @@ export interface Agent {
 
   readonly options: AgentOptions
   readonly model: AgentModel
-
   readonly inbox: AgentInbox
 
   getPersonaPrefix: () => string
+  runMaintenance: <T>(task: (signal: AbortSignal) => Promise<T>) => Promise<T>
+  whenIdle: () => Promise<void>
 }
 
 export interface AgentHandle {
