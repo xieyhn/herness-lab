@@ -29,7 +29,7 @@ export function apply(ctx: Context) {
   const agentDisposers = new Set<() => Promise<void>>()
   const pendingStarts = new Set<Promise<AgentHandle>>()
 
-  let acceptingAgents = true
+  const loopLifetime = new AbortController()
 
   async function initializeAgent(
     ownerCtx: Context,
@@ -86,7 +86,11 @@ export function apply(ctx: Context) {
     }
 
     try {
+      loopLifetime.signal.throwIfAborted()
+
       const { session, history } = await ctx.sessions.prepare(data, request.mode)
+
+      loopLifetime.signal.throwIfAborted()
 
       ctx.agents.prepareTurnBoundary(session, history)
       modelSelections.prepare(session, history)
@@ -111,13 +115,17 @@ export function apply(ctx: Context) {
 
       agentDisposers.add(disposeAgent)
 
-      return await agent.runMaintenance(async (signal) => {
-        await data.flush()
+      return await agent.runMaintenance(async (maintenanceSignal) => {
+        const signal = AbortSignal.any([
+          maintenanceSignal,
+          loopLifetime.signal,
+        ])
 
         signal.throwIfAborted()
 
-        if (!acceptingAgents)
-          throw new Error(`AgentLoop 正在卸载`)
+        await data.flush()
+
+        signal.throwIfAborted()
 
         detachSession = ctx.sessions.enter(session)
         ctx.sessions.announce(session)
@@ -129,6 +137,14 @@ export function apply(ctx: Context) {
         signal.throwIfAborted()
 
         detachAgent = ctx.agents.enter(agent)
+
+        const source = request.mode === 'create'
+          ? 'startup'
+          : 'resume'
+
+        await ctx.agents.announce(agent, source, signal)
+
+        signal.throwIfAborted()
 
         return {
           agent,
@@ -151,8 +167,7 @@ export function apply(ctx: Context) {
   }
 
   async function startAgent(ownerCtx: Context, request: AgentRequest) {
-    if (!acceptingAgents)
-      throw new Error('AgentLoop 正在卸载')
+    loopLifetime.signal.throwIfAborted()
 
     const startup = initializeAgent(ownerCtx, request)
     pendingStarts.add(startup)
@@ -183,9 +198,10 @@ export function apply(ctx: Context) {
 
   ctx.effect(() =>
     async () => {
-      acceptingAgents = false
+      loopLifetime.abort(new Error('AgentLoop 正在卸载'))
 
       await Promise.allSettled(pendingStarts)
+
       await Promise.all([...agentDisposers].map(disposeAgent => disposeAgent()))
     }, 'agentLoop.disposeAgents()')
 

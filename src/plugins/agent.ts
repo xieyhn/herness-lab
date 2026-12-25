@@ -9,6 +9,14 @@ import { Service } from '@deepseek-ai/cordis'
 import { SessionProjection } from '../session-projection.ts'
 import { advanceTurnBoundary, initialTurnBoundary } from '../turn-boundary.ts'
 
+type AgentStartSource = 'startup' | 'resume'
+
+interface AgentRegistration {
+  readonly agent: Agent
+  announcement: 'pending' | 'dispatching' | 'settled'
+  detachRequested: boolean
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     agents: AgentRegistry
@@ -32,6 +40,18 @@ declare module '@deepseek-ai/cordis' {
       payload: {
         agent: Agent
         message: UserMessage
+      },
+    ) => void
+    'agent/created': (
+      payload: {
+        agent: Agent
+        source: AgentStartSource
+        signal: AbortSignal
+      },
+    ) => undefined | Promise<undefined>
+    'agent/disposed': (
+      payload: {
+        agent: Agent
       },
     ) => void
   }
@@ -79,7 +99,7 @@ export interface AgentFactory {
 }
 
 export default class AgentRegistry extends Service {
-  private readonly agentsBySessionId = new Map<string, { agent: Agent }>()
+  private readonly agentsBySessionId = new Map<string, AgentRegistration>()
   private readonly turnBoundaries: SessionProjection<TurnBoundary>
 
   private factory: AgentFactory | undefined
@@ -122,18 +142,73 @@ export default class AgentRegistry extends Service {
     return this.requireFactory().resume(this.ctx, options)
   }
 
+  private detach(entry: AgentRegistration) {
+    const { agent, announcement } = entry
+    const { sessionId } = agent
+
+    if (this.agentsBySessionId.get(sessionId) !== entry)
+      return
+
+    if (announcement === 'dispatching') {
+      entry.detachRequested = true
+      return
+    }
+
+    this.agentsBySessionId.delete(sessionId)
+
+    if (announcement === 'pending')
+      return
+
+    try {
+      this.ctx.emit('agent/disposed', { agent })
+    }
+    catch (error) {
+      this.ctx.logger.warn(`Agent ${sessionId} 的 agent/disposed 监听失败`, error)
+    }
+  }
+
   enter(agent: Agent): () => void {
     const { sessionId } = agent
+
+    if (sessionId !== agent.session.id)
+      throw new Error(`Agent ${sessionId} 与会话 ${agent.session.id} 不匹配`)
 
     if (this.agentsBySessionId.has(sessionId))
       throw new Error(`会话 ${sessionId} 已有活跃的 Agent`)
 
-    const entry = { agent }
+    const entry: AgentRegistration = { agent, announcement: 'pending', detachRequested: false }
     this.agentsBySessionId.set(sessionId, entry)
 
-    return () => {
-      if (this.agentsBySessionId.get(sessionId) === entry)
-        this.agentsBySessionId.delete(sessionId)
+    return () => this.detach(entry)
+  }
+
+  async announce(
+    agent: Agent,
+    source: AgentStartSource,
+    signal: AbortSignal,
+  ) {
+    const entry = this.agentsBySessionId.get(agent.sessionId)
+
+    if (entry?.agent !== agent)
+      throw new Error(`Agent ${agent.sessionId} 未登记`)
+
+    if (entry.announcement !== 'pending')
+      throw new Error(`Agent ${agent.sessionId} 已开始发布`)
+
+    entry.announcement = 'dispatching'
+
+    try {
+      await this.ctx.serial('agent/created', {
+        agent,
+        source,
+        signal,
+      })
+    }
+    finally {
+      entry.announcement = 'settled'
+
+      if (entry.detachRequested)
+        this.detach(entry)
     }
   }
 

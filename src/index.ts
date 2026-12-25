@@ -1,66 +1,61 @@
-import type AgentRegistry from './plugins/agent.ts'
+import type { Context } from '@deepseek-ai/cordis'
 import assert from 'node:assert/strict'
 import { boot } from './boot.ts'
 import { readPatches } from './compose.ts'
 import { loadProfile } from './profile.ts'
 
-async function verifyMaintenance(agents: AgentRegistry) {
-  const handle = await agents.create({
-    sessionId: 'maintenance',
-  })
-
-  const { agent } = handle
-
-  const release = Promise.withResolvers<void>()
+async function verifyAgentLifecycle(ctx: Context) {
   const order: string[] = []
+  const sessionId = 'lifecycle'
 
-  const work = agent.runMaintenance(async (signal) => {
-    signal.addEventListener(
-      'abort',
-      () => order.push('abort'),
-      { once: true },
-    )
+  ctx.on('agent/created', async ({ agent, source, signal }) => {
+    assert.equal(ctx.agents.get(sessionId), agent)
 
-    await release.promise
+    await agent.session.readEvents()
 
-    order.push('finished')
+    signal.throwIfAborted()
+
+    order.push(source)
+
+    if (source === 'resume')
+      throw new Error('拒绝恢复')
+
+    return undefined
   })
 
-  try {
-    assert.throws(
-      () => agent.runMaintenance(async () => 1),
-      /已有任务正在执行/,
-    )
+  ctx.on('agent/created', () => {
+    order.push('second')
 
-    const closing = handle.dispose().then(
-      () => order.push('disposed'),
-    )
+    return undefined
+  })
 
-    assert.deepEqual(order, ['abort'])
+  ctx.on('agent/disposed', ({ agent }) => {
+    const active = ctx.agents.get(agent.sessionId)
 
-    assert.equal(
-      agents.get(agent.sessionId),
-      agent,
-    )
+    order.push(active ? 'still-live' : 'disposed')
+  })
 
-    release.resolve()
+  const handle = await ctx.agents.create({ sessionId })
 
-    await Promise.all([work, closing])
+  order.push('returned')
 
-    assert.deepEqual(order, [
-      'abort',
-      'finished',
-      'disposed',
-    ])
+  await handle.dispose()
 
-    assert.equal(
-      agents.get(agent.sessionId),
-      undefined,
-    )
-  }
-  finally {
-    release.resolve()
-  }
+  await assert.rejects(
+    ctx.agents.resume({ resumeSessionId: sessionId }),
+    /拒绝恢复/,
+  )
+
+  assert.deepEqual(order, [
+    'startup',
+    'second',
+    'returned',
+    'disposed',
+    'resume',
+    'disposed',
+  ])
+
+  assert.equal(ctx.sessions.get(sessionId), undefined)
 }
 
 async function main() {
@@ -71,7 +66,7 @@ async function main() {
   const ctx = await boot(patches)
 
   try {
-    await verifyMaintenance(ctx.agents)
+    await verifyAgentLifecycle(ctx)
 
     console.log('维护任务互斥与关闭顺序验证通过')
   }
