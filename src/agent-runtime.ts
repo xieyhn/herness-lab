@@ -6,6 +6,7 @@ import type { ModelSelection } from './session-data.ts'
 import type { Session } from './session.ts'
 import { AgentInbox } from './agent-inbox.ts'
 import { AgentModel } from './agent-model.ts'
+import { createAgentEventTarget, createAgentScope } from './agent-scope.ts'
 
 interface RuntimeReaders {
   modelSelection: () => ModelSelection | null
@@ -19,6 +20,7 @@ type AgentPhase
 export class AgentRuntime implements Agent {
   readonly model: AgentModel
   readonly inbox: AgentInbox
+  readonly scope: ReturnType<typeof createAgentScope>
 
   private readonly personaPrefix: string
 
@@ -29,21 +31,29 @@ export class AgentRuntime implements Agent {
   private closing = false
 
   constructor(
-    ctx: Context,
+    loopCtx: Context,
     readonly session: Session,
     readonly options: AgentOptions,
     readers: RuntimeReaders,
   ) {
-    this.personaPrefix = ctx.personaPrefix
+    this.personaPrefix = loopCtx.personaPrefix
 
-    this.model = new AgentModel(options, session, readers.modelSelection)
+    this.scope = createAgentScope(loopCtx, this)
+
+    const eventTarget = createAgentEventTarget(this)
+
+    this.model = new AgentModel(
+      options,
+      session,
+      readers.modelSelection,
+    )
 
     function notifyInbox(send: () => void) {
       try {
         send()
       }
       catch (error) {
-        ctx.logger.warn(`Inbox 通知失败`, error)
+        loopCtx.logger.warn(`Inbox 通知失败`, error)
       }
     }
 
@@ -52,14 +62,14 @@ export class AgentRuntime implements Agent {
       readers.inbox,
       {
         inserted: message => notifyInbox(() => {
-          ctx.emit('agent/inbox/inserted', {
+          loopCtx.emit(eventTarget, 'agent/inbox/inserted', {
             agent: this,
             message,
           })
         }),
 
         claimed: (message, turn) => notifyInbox(() => {
-          ctx.emit('agent/inbox/claimed', {
+          loopCtx.emit(eventTarget, 'agent/inbox/claimed', {
             agent: this,
             message,
             turn,
@@ -67,13 +77,17 @@ export class AgentRuntime implements Agent {
         }),
 
         discarded: message => notifyInbox(() => {
-          ctx.emit('agent/inbox/discarded', {
+          loopCtx.emit(eventTarget, 'agent/inbox/discarded', {
             agent: this,
             message,
           })
         }),
       },
     )
+  }
+
+  get ctx() {
+    return this.scope.ctx
   }
 
   get sessionId() {
@@ -125,7 +139,7 @@ export class AgentRuntime implements Agent {
     }
   }
 
-  shutdown() {
+  async shutdown() {
     this.closing = true
 
     if (this.phase.kind === 'maintenance') {
@@ -134,6 +148,8 @@ export class AgentRuntime implements Agent {
       )
     }
 
-    return this.whenIdle()
+    await this.whenIdle()
+
+    await this.scope.dispose()
   }
 }

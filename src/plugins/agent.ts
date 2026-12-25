@@ -1,11 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentInbox } from '../agent-inbox.ts'
 import type { AgentModel, AgentOptions } from '../agent-model.ts'
+import type { AgentEventTarget } from '../agent-scope.ts'
 import type { SessionEvent, SessionHeaderMeta } from '../session-data.ts'
 import type { Session } from '../session.ts'
 import type { TurnBoundary } from '../turn-boundary.ts'
 import type { UserMessage } from '../user-message.ts'
 import { Service } from '@deepseek-ai/cordis'
+import { createAgentEventTarget } from '../agent-scope.ts'
 import { SessionProjection } from '../session-projection.ts'
 import { advanceTurnBoundary, initialTurnBoundary } from '../turn-boundary.ts'
 
@@ -13,6 +15,8 @@ type AgentStartSource = 'startup' | 'resume'
 
 interface AgentRegistration {
   readonly agent: Agent
+  readonly eventTarget: AgentEventTarget
+
   announcement: 'pending' | 'dispatching' | 'settled'
   detachRequested: boolean
 }
@@ -24,12 +28,14 @@ declare module '@deepseek-ai/cordis' {
 
   interface Events {
     'agent/inbox/inserted': (
+      this: AgentEventTarget,
       payload: {
         agent: Agent
         message: UserMessage
       },
     ) => void
     'agent/inbox/claimed': (
+      this: AgentEventTarget,
       payload: {
         agent: Agent
         message: UserMessage
@@ -37,12 +43,14 @@ declare module '@deepseek-ai/cordis' {
       },
     ) => void
     'agent/inbox/discarded': (
+      this: AgentEventTarget,
       payload: {
         agent: Agent
         message: UserMessage
       },
     ) => void
     'agent/created': (
+      this: AgentEventTarget,
       payload: {
         agent: Agent
         source: AgentStartSource
@@ -50,6 +58,7 @@ declare module '@deepseek-ai/cordis' {
       },
     ) => undefined | Promise<undefined>
     'agent/disposed': (
+      this: AgentEventTarget,
       payload: {
         agent: Agent
       },
@@ -75,6 +84,8 @@ export interface Agent {
   readonly options: AgentOptions
   readonly model: AgentModel
   readonly inbox: AgentInbox
+
+  readonly ctx: Context
 
   getPersonaPrefix: () => string
   runMaintenance: <T>(task: (signal: AbortSignal) => Promise<T>) => Promise<T>
@@ -160,7 +171,7 @@ export default class AgentRegistry extends Service {
       return
 
     try {
-      this.ctx.emit('agent/disposed', { agent })
+      this.ctx.emit(entry.eventTarget, 'agent/disposed', { agent })
     }
     catch (error) {
       this.ctx.logger.warn(`Agent ${sessionId} 的 agent/disposed 监听失败`, error)
@@ -176,7 +187,12 @@ export default class AgentRegistry extends Service {
     if (this.agentsBySessionId.has(sessionId))
       throw new Error(`会话 ${sessionId} 已有活跃的 Agent`)
 
-    const entry: AgentRegistration = { agent, announcement: 'pending', detachRequested: false }
+    const entry: AgentRegistration = {
+      agent,
+      eventTarget: createAgentEventTarget(agent),
+      announcement: 'pending',
+      detachRequested: false,
+    }
     this.agentsBySessionId.set(sessionId, entry)
 
     return () => this.detach(entry)
@@ -198,7 +214,7 @@ export default class AgentRegistry extends Service {
     entry.announcement = 'dispatching'
 
     try {
-      await this.ctx.serial('agent/created', {
+      await this.ctx.serial(entry.eventTarget, 'agent/created', {
         agent,
         source,
         signal,

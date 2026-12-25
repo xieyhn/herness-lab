@@ -22,9 +22,9 @@ export const inject = [
   'personaPrefix',
 ]
 
-export function apply(ctx: Context) {
-  const modelSelections = new SessionProjection(ctx, null, advanceModelSelection)
-  const inboxes = new SessionProjection(ctx, initialInbox, advanceInbox)
+export function apply(loopCtx: Context) {
+  const modelSelections = new SessionProjection(loopCtx, null, advanceModelSelection)
+  const inboxes = new SessionProjection(loopCtx, initialInbox, advanceInbox)
 
   const agentDisposers = new Set<() => Promise<void>>()
   const pendingStarts = new Set<Promise<AgentHandle>>()
@@ -37,8 +37,8 @@ export function apply(ctx: Context) {
   ): Promise<AgentHandle> {
     const { agentOptions = {} } = request.options
     const data = request.mode === 'create'
-      ? await ctx.sessionData.create(request.options.sessionId, request.options.meta)
-      : await ctx.sessionData.open(request.options.resumeSessionId)
+      ? await loopCtx.sessionData.create(request.options.sessionId, request.options.meta)
+      : await loopCtx.sessionData.open(request.options.resumeSessionId)
     const sessionId = data.header.id
 
     let detachSession: (() => void) | undefined
@@ -88,16 +88,16 @@ export function apply(ctx: Context) {
     try {
       loopLifetime.signal.throwIfAborted()
 
-      const { session, history } = await ctx.sessions.prepare(data, request.mode)
+      const { session, history } = await loopCtx.sessions.prepare(data, request.mode)
 
       loopLifetime.signal.throwIfAborted()
 
-      ctx.agents.prepareTurnBoundary(session, history)
+      loopCtx.agents.prepareTurnBoundary(session, history)
       modelSelections.prepare(session, history)
       inboxes.prepare(session, history)
 
       const agent = new AgentRuntime(
-        ctx,
+        loopCtx,
         session,
         agentOptions,
         {
@@ -109,7 +109,10 @@ export function apply(ctx: Context) {
       runtime = agent
 
       unbindOwner = ownerCtx.effect(
-        () => closeOnce,
+        () => loopCtx.effect(function* () {
+          yield agent.scope.rawDispose
+          yield closeOnce
+        }, `agentLoop.scope(${sessionId})`),
         `agentLoop.lifecycle(${sessionId})`,
       )
 
@@ -127,8 +130,8 @@ export function apply(ctx: Context) {
 
         signal.throwIfAborted()
 
-        detachSession = ctx.sessions.enter(session)
-        ctx.sessions.announce(session)
+        detachSession = agent.ctx.sessions.enter(session)
+        agent.ctx.sessions.announce(session)
 
         signal.throwIfAborted()
 
@@ -136,13 +139,13 @@ export function apply(ctx: Context) {
 
         signal.throwIfAborted()
 
-        detachAgent = ctx.agents.enter(agent)
+        detachAgent = loopCtx.agents.enter(agent)
 
         const source = request.mode === 'create'
           ? 'startup'
           : 'resume'
 
-        await ctx.agents.announce(agent, source, signal)
+        await loopCtx.agents.announce(agent, source, signal)
 
         signal.throwIfAborted()
 
@@ -196,17 +199,25 @@ export function apply(ctx: Context) {
     },
   }
 
-  ctx.effect(() =>
+  loopCtx.effect(() =>
     async () => {
       loopLifetime.abort(new Error('AgentLoop 正在卸载'))
 
-      await Promise.allSettled(pendingStarts)
+      const results = await Promise.allSettled([
+        Promise.allSettled(pendingStarts),
+        ...Array.from(agentDisposers, disposeAgent => disposeAgent()),
+      ])
 
-      await Promise.all([...agentDisposers].map(disposeAgent => disposeAgent()))
+      const failures = results
+        .filter(result => result.status === 'rejected')
+        .map(result => result.reason)
+
+      if (failures.length)
+        throw new AggregateError(failures, 'AgentLoop 清理失败')
     }, 'agentLoop.disposeAgents()')
 
-  ctx.effect(
-    () => ctx.agents.setFactory(factory),
+  loopCtx.effect(
+    () => loopCtx.agents.setFactory(factory),
     'agentLoop.setFactory()',
   )
 }

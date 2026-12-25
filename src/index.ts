@@ -3,61 +3,39 @@ import assert from 'node:assert/strict'
 import { boot } from './boot.ts'
 import { readPatches } from './compose.ts'
 import { loadProfile } from './profile.ts'
+import { createUserMessage } from './user-message.ts'
 
-async function verifyAgentLifecycle(ctx: Context) {
-  const order: string[] = []
-  const sessionId = 'lifecycle'
+async function verifyAgentScope(ctx: Context) {
+  const globalEvents: string[] = []
+  const localEvents: string[] = []
 
-  ctx.on('agent/created', async ({ agent, source, signal }) => {
-    assert.equal(ctx.agents.get(sessionId), agent)
-
-    await agent.session.readEvents()
-
-    signal.throwIfAborted()
-
-    order.push(source)
-
-    if (source === 'resume')
-      throw new Error('拒绝恢复')
-
-    return undefined
+  ctx.on('agent/inbox/inserted', ({ agent }) => {
+    globalEvents.push(agent.sessionId)
   })
 
-  ctx.on('agent/created', () => {
-    order.push('second')
+  const handleA = await ctx.agents.create({ sessionId: 'A' })
+  const handleB = await ctx.agents.create({ sessionId: 'B' })
 
-    return undefined
+  handleA.agent.ctx.on('agent/inbox/inserted', ({ agent }) => {
+    localEvents.push(agent.sessionId)
   })
 
-  ctx.on('agent/disposed', ({ agent }) => {
-    const active = ctx.agents.get(agent.sessionId)
-
-    order.push(active ? 'still-live' : 'disposed')
+  handleA.agent.ctx.effect(() => () => {
+    localEvents.push('cleanup')
   })
 
-  const handle = await ctx.agents.create({ sessionId })
+  handleA.agent.inbox.append('next-turn', createUserMessage('给 A'))
+  handleB.agent.inbox.append('next-turn', createUserMessage('给 B'))
 
-  order.push('returned')
+  assert.deepEqual(globalEvents, ['A', 'B'])
+  assert.deepEqual(localEvents, ['A'])
 
-  await handle.dispose()
+  await handleA.dispose()
 
-  await assert.rejects(
-    ctx.agents.resume({ resumeSessionId: sessionId }),
-    /拒绝恢复/,
-  )
+  assert.deepEqual(localEvents, ['A', 'cleanup'])
 
-  assert.deepEqual(order, [
-    'startup',
-    'second',
-    'returned',
-    'disposed',
-    'resume',
-    'disposed',
-  ])
-
-  assert.equal(ctx.sessions.get(sessionId), undefined)
+  await handleB.dispose()
 }
-
 async function main() {
   const patches = loadProfile('web').layers.flatMap(
     layer => readPatches(layer.patchPath),
@@ -66,9 +44,9 @@ async function main() {
   const ctx = await boot(patches)
 
   try {
-    await verifyAgentLifecycle(ctx)
+    await verifyAgentScope(ctx)
 
-    console.log('维护任务互斥与关闭顺序验证通过')
+    console.log('Agent 作用域验证通过')
   }
   finally {
     await ctx.fiber.dispose()
