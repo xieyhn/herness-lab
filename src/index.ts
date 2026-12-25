@@ -1,54 +1,46 @@
-import type { Agent } from './plugins/agent.ts'
+import type AgentRegistry from './plugins/agent.ts'
 import assert from 'node:assert/strict'
 import { boot } from './boot.ts'
 import { readPatches } from './compose.ts'
 import { loadProfile } from './profile.ts'
-import { createUserMessage } from './user-message.ts'
 
-function verifyInboxCancellation({ session, inbox }: Agent) {
-  const turn = 1
+async function verifyResume(agents: AgentRegistry) {
+  const sessionId = 'resume-lab'
 
-  const task = createUserMessage('检查登录流程')
-  const queued = createUserMessage('检查注册流程')
-  const withdrawn = createUserMessage('检查支付流程')
-  const hint = createUserMessage('优先检查验证码')
+  const selection = {
+    provider: 'lab',
+    model: 'model-a',
+  }
 
-  inbox.append('next-turn', task)
-  inbox.append('next-turn', queued)
-  inbox.append('next-turn', withdrawn)
+  const first = await agents.create({ sessionId })
+  first.agent.model.select(selection)
 
-  session.append({
-    type: 'turn/start',
-    data: { turn },
+  const original = first.agent.session
+  const previousSeq = original.seq
+
+  await first.dispose()
+
+  // 重新打开已有会话
+  const { agent } = await agents.resume({
+    resumeSessionId: sessionId,
   })
 
-  inbox.claim('next-turn', turn)
-  inbox.append('next-step', hint)
+  assert.notEqual(agent.session, original)
+  assert.equal(agent.session.id, sessionId)
 
-  // 撤回排队中的消息
-  assert.equal(inbox.remove(withdrawn.id), true)
+  // 从历史恢复模型选择
+  assert.deepEqual(agent.model.current(), selection)
 
-  // 已领取的消息无法通过 remove 撤回
-  assert.equal(inbox.remove(task.id), false)
+  // 验证恢复标记
+  assert.equal(original.seq, previousSeq)
+  assert.equal(agent.session.seq, previousSeq + 1)
 
-  assert.deepEqual(inbox.nextTurn, [queued])
+  const events = await agent.session.readEvents()
 
-  // 用户清空全部消息
-  inbox.clear()
-
-  // 模拟取消后的异常处理
-  inbox.returnClaims()
-
-  assert.deepEqual(inbox.nextStep, [])
-  assert.deepEqual(inbox.nextTurn, [])
-
-  session.append({
-    type: 'turn/end',
-    data: {
-      turn,
-      reason: 'aborted',
-    },
-  })
+  assert.equal(
+    events.at(-1)?.type,
+    'session/end-seed',
+  )
 }
 
 async function main() {
@@ -59,11 +51,7 @@ async function main() {
   const ctx = await boot(patches)
 
   try {
-    const { agent } = await ctx.agents.create({
-      sessionId: 'inbox',
-    })
-
-    verifyInboxCancellation(agent)
+    await verifyResume(ctx.agents)
 
     console.log('验证通过')
   }

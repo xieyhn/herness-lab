@@ -3,6 +3,7 @@ import type { SessionData, SessionEvent } from '../session-data.ts'
 import type { SessionRegistration } from '../session.ts'
 import { Service } from '@deepseek-ai/cordis'
 import { Session } from '../session.ts'
+import { frozenSnapshot } from '../snapshot.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -32,12 +33,38 @@ export default class SessionStore extends Service {
       throw new Error(`会话 ${id} 已登记`)
   }
 
-  prepare(data: SessionData): Session {
+  async prepare(data: SessionData, mode: 'create' | 'restore') {
     const { id } = data.header
 
     this.assertIdAvailable(id)
 
-    return new Session(data, () => this.registrationsById.get(id))
+    const session = new Session(data, () => this.registrationsById.get(id))
+    const history = await data.readEvents()
+
+    if (mode === 'create')
+      return { session, history }
+
+    const lastTurnEvent = history.findLast(event => event.type === 'turn/start' || event.type === 'turn/end')
+
+    if (lastTurnEvent?.type === 'turn/start')
+      throw new Error(`会话 ${id} 存在未结束的 Turn，需要先修复历史`)
+
+    if (history.at(-1)?.type === 'session/end-seed')
+      return { session, history }
+
+    const marker = frozenSnapshot<SessionEvent>({
+      type: 'session/end-seed',
+      data: {},
+      seq: data.seq,
+      time: Date.now(),
+    })
+
+    data.append([marker])
+
+    return {
+      session,
+      history: Object.freeze([...history, marker]),
+    }
   }
 
   enter(session: Session): () => void {

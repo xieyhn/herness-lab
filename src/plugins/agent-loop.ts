@@ -1,8 +1,18 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, AgentFactory, AgentHandle, CreateAgentOptions } from './agent.ts'
+import type { Agent, AgentFactory, AgentHandle, CreateAgentOptions, ResumeAgentOptions } from './agent.ts'
 import { advanceInbox, AgentInbox, initialInbox } from '../agent-inbox.ts'
 import { advanceModelSelection, AgentModel } from '../agent-model.ts'
 import { SessionProjection } from '../session-projection.ts'
+
+type AgentRequest
+  = | {
+    mode: 'create'
+    options: CreateAgentOptions
+  }
+  | {
+    mode: 'restore'
+    options: ResumeAgentOptions
+  }
 
 export const inject = [
   'agents',
@@ -17,7 +27,7 @@ export function apply(ctx: Context) {
   const inboxes = new SessionProjection(ctx, initialInbox, advanceInbox)
 
   const agentDisposers = new Set<() => Promise<void>>()
-  const pendingCreations = new Set<Promise<AgentHandle>>()
+  const pendingStarts = new Set<Promise<AgentHandle>>()
 
   let acceptingAgents = true
 
@@ -32,9 +42,13 @@ export function apply(ctx: Context) {
 
   async function initializeAgent(
     ownerCtx: Context,
-    { sessionId, meta, agentOptions = {} }: CreateAgentOptions,
+    request: AgentRequest,
   ): Promise<AgentHandle> {
-    const data = await ctx.sessionData.create(sessionId, meta)
+    const { agentOptions = {} } = request.options
+    const data = request.mode === 'create'
+      ? await ctx.sessionData.create(request.options.sessionId, request.options.meta)
+      : await ctx.sessionData.open(request.options.resumeSessionId)
+    const sessionId = data.header.id
 
     let detachSession: (() => void) | undefined
     let detachAgent: (() => void) | undefined
@@ -67,9 +81,9 @@ export function apply(ctx: Context) {
     }
 
     try {
-      const session = ctx.sessions.prepare(data)
-      const history = await session.readEvents()
+      const { session, history } = await ctx.sessions.prepare(data, request.mode)
 
+      await data.flush()
       ctx.agents.prepareTurnBoundary(session, history)
       modelSelections.prepare(session, history)
       inboxes.prepare(session, history)
@@ -120,8 +134,6 @@ export function apply(ctx: Context) {
         getPersonaPrefix: () => personaPrefix,
       }
 
-      await data.flush()
-
       if (!acceptingAgents)
         throw new Error(`AgentLoop 正在卸载`)
 
@@ -148,28 +160,41 @@ export function apply(ctx: Context) {
       catch (cleanupError) {
         throw new AggregateError(
           [error, cleanupError],
-          '创建 Agent 和回滚均失败',
+          '启动 Agent 和回滚均失败',
         )
       }
       throw error
     }
   }
 
+  async function startAgent(ownerCtx: Context, request: AgentRequest) {
+    if (!acceptingAgents)
+      throw new Error('AgentLoop 正在卸载')
+
+    const startup = initializeAgent(ownerCtx, request)
+    pendingStarts.add(startup)
+
+    try {
+      return await startup
+    }
+    finally {
+      pendingStarts.delete(startup)
+    }
+  }
+
   const factory: AgentFactory = {
-    async createAgent(ownerCtx, options) {
-      if (!acceptingAgents)
-        throw new Error('AgentLoop 正在卸载')
+    createAgent(ownerCtx, options) {
+      return startAgent(ownerCtx, {
+        mode: 'create',
+        options,
+      })
+    },
 
-      const creation = initializeAgent(ownerCtx, options)
-
-      pendingCreations.add(creation)
-
-      try {
-        return await creation
-      }
-      finally {
-        pendingCreations.delete(creation)
-      }
+    resume(ownerCtx, options) {
+      return startAgent(ownerCtx, {
+        mode: 'restore',
+        options,
+      })
     },
   }
 
@@ -177,7 +202,7 @@ export function apply(ctx: Context) {
     async () => {
       acceptingAgents = false
 
-      await Promise.allSettled(pendingCreations)
+      await Promise.allSettled(pendingStarts)
       await Promise.all([...agentDisposers].map(disposeAgent => disposeAgent()))
     }, 'agentLoop.disposeAgents()')
 

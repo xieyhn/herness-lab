@@ -25,6 +25,7 @@ export type SessionEventInput
     | { type: 'assistant/message', data: { content: string } }
     | { type: 'step/end', data: { turn: number, step: number } }
     | { type: 'turn/end', data: { turn: number, reason: 'completed' | 'aborted' | 'error' } }
+    | { type: 'session/end-seed', data: Record<string, never> }
 
 export type SessionEvent = SessionEventInput & {
   readonly seq: number
@@ -56,4 +57,6 @@ export interface SessionData {
 
 export interface SessionDataService {
   create: (id: string, meta?: SessionHeaderMeta) => Promise<SessionData>
+
+  open: (id: string) => Promise<SessionData>
 }

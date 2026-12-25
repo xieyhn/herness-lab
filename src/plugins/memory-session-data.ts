@@ -8,21 +8,39 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-class MemorySessionData implements SessionData {
-  private readonly events: SessionEvent[] = []
+interface StoredSession {
+  readonly header: SessionHeader
+  readonly events: SessionEvent[]
+  writer?: MemorySessionData
+}
 
-  constructor(readonly header: SessionHeader) {}
+class MemorySessionData implements SessionData {
+  private closedSeq?: number
+
+  constructor(private readonly record: StoredSession) {
+    if (record.writer)
+      throw new Error(`会话 ${record.header.id} 正在使用`)
+
+    record.writer = this
+  }
+
+  get header() {
+    return this.record.header
+  }
 
   get seq() {
-    return this.events.length
+    return this.closedSeq ?? this.record.events.length
   }
 
   append(events: readonly SessionEvent[]) {
-    this.events.push(...frozenSnapshot(events))
+    if (this.record.writer !== this)
+      throw new Error(`会话 ${this.header.id} 的写入句柄已关闭`)
+
+    this.record.events.push(...frozenSnapshot(events))
   }
 
   async readEvents() {
-    return Object.freeze([...this.events])
+    return Object.freeze(this.record.events.slice(0, this.seq))
   }
 
   flush() {
@@ -30,13 +48,23 @@ class MemorySessionData implements SessionData {
   }
 
   close() {
+    if (this.record.writer === this) {
+      this.closedSeq = this.seq
+      delete this.record.writer
+    }
+
     return Promise.resolve()
   }
 }
 
 export function apply(ctx: Context) {
+  const records = new Map<string, StoredSession>()
+
   const service: SessionDataService = {
     async create(id, meta) {
+      if (records.has(id))
+        throw new Error(`会话 ${id} 已存在`)
+
       const header: SessionHeader = Object.freeze({
         ...meta,
         version: 1,
@@ -44,7 +72,24 @@ export function apply(ctx: Context) {
         createdAt: Date.now(),
         isSeeded: false,
       })
-      return new MemorySessionData(header)
+
+      const record: StoredSession = {
+        header,
+        events: [],
+      }
+
+      records.set(id, record)
+
+      return new MemorySessionData(record)
+    },
+
+    async open(id) {
+      const record = records.get(id)
+
+      if (!record)
+        throw new Error(`会话 ${id} 不存在`)
+
+      return new MemorySessionData(record)
     },
   }
 

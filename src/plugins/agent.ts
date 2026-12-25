@@ -43,6 +43,11 @@ export interface CreateAgentOptions {
   agentOptions?: AgentOptions
 }
 
+export interface ResumeAgentOptions {
+  resumeSessionId: string
+  agentOptions?: AgentOptions
+}
+
 export interface Agent {
   readonly sessionId: string
   readonly session: Session
@@ -61,7 +66,15 @@ export interface AgentHandle {
 }
 
 export interface AgentFactory {
-  createAgent: (ownerCtx: Context, options: CreateAgentOptions) => Promise<AgentHandle>
+  createAgent: (
+    ownerCtx: Context,
+    options: CreateAgentOptions,
+  ) => Promise<AgentHandle>
+
+  resume: (
+    ownerCtx: Context,
+    options: ResumeAgentOptions,
+  ) => Promise<AgentHandle>
 }
 
 export default class AgentRegistry extends Service {
@@ -93,11 +106,19 @@ export default class AgentRegistry extends Service {
     }, 'agents.setFactory()')
   }
 
-  async create(options: CreateAgentOptions): Promise<AgentHandle> {
+  private requireFactory(): AgentFactory {
     if (!this.factory)
       throw new Error('Agent 工厂尚未注册')
 
-    return this.factory.createAgent(this.ctx, options)
+    return this.factory
+  }
+
+  async create(options: CreateAgentOptions): Promise<AgentHandle> {
+    return this.requireFactory().createAgent(this.ctx, options)
+  }
+
+  async resume(options: ResumeAgentOptions): Promise<AgentHandle> {
+    return this.requireFactory().resume(this.ctx, options)
   }
 
   enter(agent: Agent): () => void {
