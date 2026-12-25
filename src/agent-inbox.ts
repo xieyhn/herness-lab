@@ -10,6 +10,7 @@ export type InboxQueues = Readonly<
 export interface InboxState {
   readonly queues: InboxQueues
   readonly pendingClaims: readonly UserMessage[]
+  readonly interruptedClaims: readonly UserMessage[]
 }
 
 interface InboxNotifications {
@@ -23,7 +24,10 @@ export const initialInbox = frozenSnapshot<InboxState>({
     'next-turn': [],
     'next-step': [],
   },
+  // 当前运行中已经领取、尚未确认的消息
   pendingClaims: [],
+  // 上一次中断遗留的未确认消息
+  interruptedClaims: [],
 })
 
 function collectQueuedIds(queues: InboxQueues) {
@@ -79,13 +83,23 @@ export function advanceInbox(
   state: InboxState,
   event: SessionEvent,
 ): InboxState {
-  if (event.type === 'step/start' || event.type === 'turn/end') {
-    if (!state.pendingClaims.length)
-      return state
-
+  if (event.type === 'step/start' && state.pendingClaims.length) {
     return Object.freeze({
       ...state,
       pendingClaims: initialInbox.pendingClaims,
+    })
+  }
+
+  if (
+    event.type === 'turn/end'
+    && (state.pendingClaims.length || state.interruptedClaims.length)
+  ) {
+    return Object.freeze<InboxState>({
+      queues: state.queues,
+      pendingClaims: initialInbox.pendingClaims,
+      interruptedClaims: event.data.reason === 'interrupted'
+        ? state.pendingClaims
+        : initialInbox.interruptedClaims,
     })
   }
 
@@ -105,17 +119,17 @@ export function advanceInbox(
     for (const { id } of event.data.inserted)
       discardedIds.delete(id)
 
-    const pendingClaims = state.pendingClaims.filter(
-      message => !discardedIds.has(message.id),
-    )
+    const keep = (message: UserMessage) => !discardedIds.has(message.id)
 
-    return Object.freeze({
+    return Object.freeze<InboxState>({
       queues,
-      pendingClaims: Object.freeze(pendingClaims),
+      pendingClaims: Object.freeze(state.pendingClaims.filter(keep)),
+      interruptedClaims: Object.freeze(state.interruptedClaims.filter(keep)),
     })
   }
 
-  return Object.freeze({
+  return Object.freeze<InboxState>({
+    ...state,
     queues,
     pendingClaims: Object.freeze(state.pendingClaims.concat(removed)),
   })
@@ -240,24 +254,27 @@ export class AgentInbox {
     return batch
   }
 
-  returnClaims() {
-    if (this.currentClaimDiscarded)
+  private requeueClaims(source: 'pendingClaims' | 'interruptedClaims') {
+    const state = this.readState()
+    const claims = state[source]
+
+    if (!claims.length)
       return
 
-    const { queues, pendingClaims } = this.readState()
-
-    if (!pendingClaims.length)
-      return
-
-    const queueIds = collectQueuedIds(queues)
-    const inserted = pendingClaims.filter(message => !queueIds.has(message.id))
+    const queueIds = collectQueuedIds(state.queues)
+    const inserted = claims.filter(message => !queueIds.has(message.id))
 
     if (inserted.length) {
-      this.commitSplice({
-        target: 'next-turn',
-        start: 0,
-        inserted,
-      })
+      this.commitSplice({ target: 'next-turn', start: 0, inserted })
     }
+  }
+
+  returnClaims() {
+    if (!this.currentClaimDiscarded)
+      this.requeueClaims('pendingClaims')
+  }
+
+  restoreInterrupted() {
+    this.requeueClaims('interruptedClaims')
   }
 }

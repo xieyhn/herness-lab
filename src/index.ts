@@ -3,44 +3,75 @@ import assert from 'node:assert/strict'
 import { boot } from './boot.ts'
 import { readPatches } from './compose.ts'
 import { loadProfile } from './profile.ts'
+import { createUserMessage } from './user-message.ts'
 
-async function verifyResume(agents: AgentRegistry) {
-  const sessionId = 'resume-lab'
+async function verifyInterruptedResume(
+  agents: AgentRegistry,
+  interruption: 'before-step' | 'during-step',
+) {
+  const stepStarted = interruption === 'during-step'
 
-  const selection = {
-    provider: 'lab',
-    model: 'model-a',
+  const first = await agents.create({
+    sessionId: interruption,
+  })
+
+  const { session, inbox } = first.agent
+
+  const task = createUserMessage('检查登录流程')
+  const later = createUserMessage('检查注册流程')
+  const turn = 1
+
+  inbox.append('next-turn', task)
+
+  session.append({
+    type: 'turn/start',
+    data: { turn },
+  })
+
+  inbox.claim('next-turn', turn)
+
+  if (stepStarted) {
+    session.append({
+      type: 'step/start',
+      data: { turn, step: 1 },
+    })
   }
 
-  const first = await agents.create({ sessionId })
-  first.agent.model.select(selection)
+  inbox.append('next-turn', later)
 
-  const original = first.agent.session
-  const previousSeq = original.seq
+  // 保留未正常结束的历史
+  const previousSeq = session.seq
 
   await first.dispose()
 
-  // 重新打开已有会话
   const { agent } = await agents.resume({
-    resumeSessionId: sessionId,
+    resumeSessionId: interruption,
   })
-
-  assert.notEqual(agent.session, original)
-  assert.equal(agent.session.id, sessionId)
-
-  // 从历史恢复模型选择
-  assert.deepEqual(agent.model.current(), selection)
-
-  // 验证恢复标记
-  assert.equal(original.seq, previousSeq)
-  assert.equal(agent.session.seq, previousSeq + 1)
 
   const events = await agent.session.readEvents()
 
-  assert.equal(
-    events.at(-1)?.type,
-    'session/end-seed',
-  )
+  const added = events
+    .slice(previousSeq)
+    .map(event => event.type)
+
+  if (stepStarted) {
+    assert.deepEqual(agent.inbox.nextTurn, [later])
+
+    assert.deepEqual(added, [
+      'step/end',
+      'turn/end',
+      'session/end-seed',
+    ])
+  }
+  else {
+    assert.deepEqual(agent.inbox.nextTurn, [task, later])
+
+    assert.deepEqual(added, [
+      'turn/end',
+      'session/end-seed',
+      'agent/inbox/spliced',
+    ])
+  }
 }
 
 async function main() {
@@ -51,9 +82,10 @@ async function main() {
   const ctx = await boot(patches)
 
   try {
-    await verifyResume(ctx.agents)
+    await verifyInterruptedResume(ctx.agents, 'before-step')
+    await verifyInterruptedResume(ctx.agents, 'during-step')
 
-    console.log('验证通过')
+    console.log('中断会话恢复验证通过')
   }
   finally {
     await ctx.fiber.dispose()

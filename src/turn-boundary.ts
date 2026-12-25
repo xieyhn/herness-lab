@@ -10,6 +10,7 @@ export interface TurnBoundary {
   readonly lastStepBoundary: {
     readonly kind: 'start' | 'end'
     readonly seq: number
+    readonly step: number
   } | null
 }
 
@@ -45,6 +46,7 @@ export function advanceTurnBoundary(
         lastStepBoundary: {
           kind: 'start',
           seq: event.seq,
+          step: event.data.step,
         },
       }
 
@@ -54,6 +56,7 @@ export function advanceTurnBoundary(
         lastStepBoundary: {
           kind: 'end',
           seq: event.seq,
+          step: event.data.step,
         },
       }
 

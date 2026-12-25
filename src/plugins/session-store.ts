@@ -41,15 +41,7 @@ export default class SessionStore extends Service {
     const session = new Session(data, () => this.registrationsById.get(id))
     const history = await data.readEvents()
 
-    if (mode === 'create')
-      return { session, history }
-
-    const lastTurnEvent = history.findLast(event => event.type === 'turn/start' || event.type === 'turn/end')
-
-    if (lastTurnEvent?.type === 'turn/start')
-      throw new Error(`会话 ${id} 存在未结束的 Turn，需要先修复历史`)
-
-    if (history.at(-1)?.type === 'session/end-seed')
+    if (mode === 'create' || history.at(-1)?.type === 'session/end-seed')
       return { session, history }
 
     const marker = frozenSnapshot<SessionEvent>({

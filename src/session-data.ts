@@ -24,7 +24,7 @@ export type SessionEventInput
     | { type: 'user/message', data: UserMessage }
     | { type: 'assistant/message', data: { content: string } }
     | { type: 'step/end', data: { turn: number, step: number } }
-    | { type: 'turn/end', data: { turn: number, reason: 'completed' | 'aborted' | 'error' } }
+    | { type: 'turn/end', data: { turn: number, reason: 'completed' | 'aborted' | 'error' | 'interrupted' } }
     | { type: 'session/end-seed', data: Record<string, never> }
 
 export type SessionEvent = SessionEventInput & {

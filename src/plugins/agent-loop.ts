@@ -143,8 +143,11 @@ export function apply(ctx: Context) {
       )
 
       agentDisposers.add(disposeAgent)
+
       detachSession = ctx.sessions.enter(session)
       ctx.sessions.announce(session)
+
+      agent.inbox.restoreInterrupted()
 
       detachAgent = ctx.agents.enter(agent)
 
