@@ -1,4 +1,7 @@
-import type { UserMessage } from './user-message.ts'
+import type { UserMessage } from '../message/user-message.ts'
+import type { SessionEvent } from './events.ts'
+
+export type SessionMode = 'create' | 'restore'
 
 export interface ModelSelection {
   readonly provider: string
@@ -14,22 +17,6 @@ export interface InboxSplice {
   readonly removedCount?: number
   readonly outcome?: 'canceled'
   readonly inserted: readonly UserMessage[]
-}
-
-export type SessionEventInput
-  = | { type: 'agent/inbox/spliced', data: InboxSplice }
-    | { type: 'model/selection', data: ModelSelection }
-    | { type: 'turn/start', data: { turn: number } }
-    | { type: 'step/start', data: { turn: number, step: number } }
-    | { type: 'user/message', data: UserMessage }
-    | { type: 'assistant/message', data: { content: string } }
-    | { type: 'step/end', data: { turn: number, step: number } }
-    | { type: 'turn/end', data: { turn: number, reason: 'completed' | 'aborted' | 'error' | 'interrupted' } }
-    | { type: 'session/end-seed', data: Record<string, never> }
-
-export type SessionEvent = SessionEventInput & {
-  readonly seq: number
-  readonly time: number
 }
 
 export interface SessionHeader {

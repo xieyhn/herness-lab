@@ -1,9 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { SessionData, SessionEvent } from '../session-data.ts'
-import type { SessionRegistration } from '../session.ts'
+import type { SessionEvent } from '../session/events.ts'
+import type { SessionRegistration } from '../session/session.ts'
+import type { SessionData, SessionMode } from '../session/types.ts'
 import { Service } from '@deepseek-ai/cordis'
-import { Session } from '../session.ts'
-import { frozenSnapshot } from '../snapshot.ts'
+import { Session } from '../session/session.ts'
+import { frozenSnapshot } from '../shared/snapshot.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -11,9 +12,9 @@ declare module '@deepseek-ai/cordis' {
   }
 
   interface Events {
-    'session/created': (session: Session) => void
-    'session/event': (session: Session, event: SessionEvent) => void
-    'session/disposed': (session: Session) => void
+    'session/created': (this: Session, session: Session) => void
+    'session/event': (this: Session, session: Session, event: SessionEvent) => void
+    'session/disposed': (this: Session, session: Session) => void
   }
 }
 
@@ -35,7 +36,7 @@ export default class SessionStore extends Service {
 
   async prepare(
     data: SessionData,
-    mode: 'create' | 'restore',
+    mode: SessionMode,
     signal?: AbortSignal,
   ) {
     const { id } = data.header
@@ -118,15 +119,14 @@ export default class SessionStore extends Service {
   private notifyCreated(session: Session) {
     // 同步监听器可以否决创建，异步拒绝仅记录错误。
     const listeners = this.ctx.events.dispatch('emit', [
+      session,
       'session/created',
       session,
     ])
 
     for (const notify of listeners) {
-      // 同步错误直接向上冒泡
       const result: unknown = notify(session)
 
-      // 尝试处理可能存在的异步错误
       void Promise.resolve(result).catch((error: unknown) => {
         this.ctx.logger.warn(`会话 ${session.id} 的 session/created 异步监听失败`, error)
       })
@@ -145,7 +145,7 @@ export default class SessionStore extends Service {
       return
 
     try {
-      this.ctx.emit('session/disposed', session)
+      this.ctx.emit(session, 'session/disposed', session)
     }
     catch (error) {
       this.ctx.logger.warn(`会话 ${session.id} 的 session/disposed 监听失败`, error)

@@ -1,0 +1,36 @@
+import type { UserMessage } from '../message/user-message.ts'
+import type { InboxSplice, ModelSelection } from './types.ts'
+
+export interface TurnPosition {
+  readonly turn: number
+}
+
+export interface StepPosition extends TurnPosition {
+  readonly step: number
+}
+
+export interface SessionEventMap {
+  'agent/inbox/spliced': InboxSplice
+  'model/selection': ModelSelection
+  'turn/start': TurnPosition
+  'step/start': StepPosition
+  'user/message': UserMessage
+  'assistant/message': { readonly content: string }
+  'step/end': StepPosition
+  'turn/end': TurnPosition & {
+    readonly reason: 'completed' | 'aborted' | 'error' | 'interrupted'
+  }
+  'session/end-seed': Record<string, never>
+}
+
+// 按事件名生成联合类型，避免把一种事件的数据传给另一种事件。
+export type SessionEventInput = {
+  [K in keyof SessionEventMap]: { readonly type: K, readonly data: SessionEventMap[K] }
+}[keyof SessionEventMap]
+
+export type SessionEvent = SessionEventInput & {
+  readonly seq: number
+  readonly time: number
+}
+
+export type SessionEventOf<K extends keyof SessionEventMap> = Extract<SessionEvent, { type: K }>

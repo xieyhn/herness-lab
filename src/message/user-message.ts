@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { frozenSnapshot } from './snapshot.ts'
+import { frozenSnapshot } from '../shared/snapshot.ts'
 
 export interface UserMessage {
   readonly id: string

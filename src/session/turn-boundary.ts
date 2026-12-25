@@ -1,4 +1,4 @@
-import type { SessionEvent } from './session-data.ts'
+import type { SessionEvent } from './events.ts'
 
 export interface TurnBoundary {
   readonly lastTurn: number
@@ -40,25 +40,19 @@ export function advanceTurnBoundary(
       }
 
     case 'step/start':
-      return {
-        ...state,
-        lastStepStartSeq: event.seq,
-        lastStepBoundary: {
-          kind: 'start',
-          seq: event.seq,
-          step: event.data.step,
-        },
-      }
+    case 'step/end': {
+      const started = event.type === 'step/start'
 
-    case 'step/end':
       return {
         ...state,
+        lastStepStartSeq: started ? event.seq : state.lastStepStartSeq,
         lastStepBoundary: {
-          kind: 'end',
+          kind: started ? 'start' : 'end',
           seq: event.seq,
           step: event.data.step,
         },
       }
+    }
 
     default:
       return state

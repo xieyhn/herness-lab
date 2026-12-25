@@ -1,12 +1,12 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { InboxState } from './agent-inbox.ts'
-import type { AgentOptions } from './agent-model.ts'
-import type { Agent } from './plugins/agent.ts'
-import type { ModelSelection } from './session-data.ts'
-import type { Session } from './session.ts'
-import { AgentInbox } from './agent-inbox.ts'
-import { AgentModel } from './agent-model.ts'
-import { createAgentEventTarget, createAgentScope } from './agent-scope.ts'
+import type { Session } from '../session/session.ts'
+import type { ModelSelection } from '../session/types.ts'
+import type { InboxState } from './inbox.ts'
+import type { Agent, AgentOptions, MaintenanceTask } from './types.ts'
+import { AgentEvents } from './events.ts'
+import { AgentInbox } from './inbox.ts'
+import { AgentModel } from './model.ts'
+import { createAgentScope } from './scope.ts'
 
 interface RuntimeReaders {
   modelSelection: () => ModelSelection | null
@@ -40,50 +40,8 @@ export class AgentRuntime implements Agent {
 
     this.scope = createAgentScope(loopCtx, this)
 
-    const eventTarget = createAgentEventTarget(this)
-
-    this.model = new AgentModel(
-      options,
-      session,
-      readers.modelSelection,
-    )
-
-    function notifyInbox(send: () => void) {
-      try {
-        send()
-      }
-      catch (error) {
-        loopCtx.logger.warn(`Inbox 通知失败`, error)
-      }
-    }
-
-    this.inbox = new AgentInbox(
-      session,
-      readers.inbox,
-      {
-        inserted: message => notifyInbox(() => {
-          loopCtx.emit(eventTarget, 'agent/inbox/inserted', {
-            agent: this,
-            message,
-          })
-        }),
-
-        claimed: (message, turn) => notifyInbox(() => {
-          loopCtx.emit(eventTarget, 'agent/inbox/claimed', {
-            agent: this,
-            message,
-            turn,
-          })
-        }),
-
-        discarded: message => notifyInbox(() => {
-          loopCtx.emit(eventTarget, 'agent/inbox/discarded', {
-            agent: this,
-            message,
-          })
-        }),
-      },
-    )
+    this.model = new AgentModel(options, session, readers.modelSelection)
+    this.inbox = new AgentInbox(session, readers.inbox, new AgentEvents(loopCtx, this))
   }
 
   get ctx() {
@@ -98,9 +56,7 @@ export class AgentRuntime implements Agent {
     return this.personaPrefix
   }
 
-  runMaintenance<T>(
-    task: (signal: AbortSignal) => Promise<T>,
-  ): Promise<T> {
+  runMaintenance<T>(task: MaintenanceTask<T>): Promise<T> {
     if (this.closing)
       throw new Error(`Agent ${this.sessionId} 已停止接收任务`)
 

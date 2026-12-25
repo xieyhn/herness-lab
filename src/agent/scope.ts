@@ -1,5 +1,6 @@
-import type { Agent } from './plugins/agent.ts'
+import type { Agent } from './types.ts'
 import { Context } from '@deepseek-ai/cordis'
+import { forSession } from '../session/session.ts'
 
 const agentKey = Symbol('agent')
 
@@ -9,6 +10,7 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+// 为每个 Agent 创建一条拥有独立注册与清理周期的 Fiber。
 function agentScopePlugin() {}
 
 export function createAgentScope(
@@ -16,7 +18,7 @@ export function createAgentScope(
   agent: Agent,
 ) {
   const fiber = loopCtx.plugin(agentScopePlugin)
-  const ctx = fiber.ctx.extend({
+  const ctx = forSession(fiber.ctx, agent.session).extend({
     [agentKey]: agent,
   })
 

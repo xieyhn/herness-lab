@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { SessionEvent } from './session-data.ts'
+import type { SessionEvent } from './events.ts'
 import type { Session } from './session.ts'
 
 export class SessionProjection<State extends object | null> {
@@ -34,7 +34,7 @@ export class SessionProjection<State extends object | null> {
     const state = this.states.get(session)
 
     if (state === undefined)
-      throw new Error(`会话 ${session.id} 尚未初始化投影`)
+      throw new Error(`会话 ${session.id} 的派生状态尚未初始化`)
 
     return state
   }

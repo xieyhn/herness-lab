@@ -1,4 +1,4 @@
-import type { SessionEvent } from './session-data.ts'
+import type { SessionEvent } from './events.ts'
 import { advanceTurnBoundary, initialTurnBoundary } from './turn-boundary.ts'
 
 export function buildInterruptedTurnClosers(

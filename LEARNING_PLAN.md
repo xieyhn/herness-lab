@@ -1,0 +1,61 @@
+# Harness Lab 学习计划
+
+本页记录学习路线和进度。授课方式、代码组织和进度更新规则见 [AGENTS.md](./AGENTS.md)。
+
+**目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
+
+**当前进度**　已完成 Agent 启动、恢复、取消和基础代码整理。下一课是第一阶段第 1 课，接入真实模型。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
+
+**近期验收**　在同一个 Session 中连续交谈两轮。第一轮告诉模型一个临时项目代号，第二轮只问“刚才的代号是什么”。检查第二次实际发送的消息和 Session 日志，确认历史来自当前会话，用户消息没有重复，另一会话也不会混入这段历史。
+
+## 已完成的基础
+
+| 能力 | 已验证的行为 | 主要代码 |
+| --- | --- | --- |
+| 应用启动 | 读取 Profile 和 YAML 补丁，启动 Cordis，检查插件和依赖 | [bootProfile](./src/bootstrap/boot.ts)、[配置](./src/bootstrap/profile.ts)、[补丁](./src/bootstrap/patches.ts)、[启动检查](./src/bootstrap/audit.ts) |
+| 会话与历史 | 在进程内创建和恢复 Session，记录事件，重建状态，处理未正常结束的轮次 | [Session](./src/session/session.ts)、[事件定义](./src/session/events.ts)、[派生状态](./src/session/projection.ts)、[中断修复](./src/session/repair.ts)、[内存存储](./src/plugins/memory-session-data.ts) |
+| 消息与模型选择 | 消息入队、领取、归还和恢复，记录模型选择 | [用户消息](./src/message/user-message.ts)、[Inbox](./src/agent/inbox.ts)、[模型选择](./src/agent/model.ts) |
+| Agent 启动 | 注册工厂、创建和恢复实例、装配局部插件、处理启动取消 | [插件入口](./src/plugins/agent-loop.ts)、[注册表](./src/plugins/agent.ts)、[工厂](./src/agent/factory.ts)、[启动取消](./src/agent/startup.ts) |
+| 运行时 | 管理维护任务、作用域、事件分发和资源回收 | [运行时](./src/agent/runtime.ts)、[作用域](./src/agent/scope.ts)、[事件](./src/agent/events.ts)、[生命周期](./src/agent/lifecycle.ts) |
+
+当前的 `web` Profile 只参与配置加载。LLM 插件仍禁用，系统提示词只有配置前缀，消息入队后尚无推理任务消费。内存存储只支持同一进程中的会话恢复。
+
+### 从现有代码接着学
+
+1. 从 [入口](./src/index.ts) 跟到 `bootProfile('web')`，观察 Cordis 如何注册服务。入口保留启动取消和会话恢复的例子。
+2. 在 [工厂](./src/agent/factory.ts) 中沿 `startAgent → initializeAgent` 阅读。先取得会话写入权、重建历史，再建立运行时。Session 已可写时执行 `setup`，同步 `commit` 完成后才登记并通知 Agent 创建。
+3. 通过 [生命周期](./src/agent/lifecycle.ts) 理解正常关闭和启动失败如何共享清理顺序。对照 [Agent 类型](./src/agent/types.ts) 和 [会话事件表](./src/session/events.ts) 理解公开接口与事件数据的关系。
+4. 接入模型时，区分 [模型选择](./src/agent/model.ts) 与即将实现的模型调用。前者回答“用哪个模型”，后者负责发送请求并取得结果。
+
+## 一次请求的完整流程
+
+```text
+用户输入 → Inbox → 开始 Turn → 领取消息 → 选择模型、组装上下文
+  → 开始 Step → 记录本轮输入 → 请求模型 → 记录模型输出
+      ├─ 请求工具 → 校验和执行 → 记录工具结果 → 结束 Step → 准备下一个 Step
+      └─ 最终回答 → 结束 Step 和 Turn → 等待下一条消息
+```
+
+一个 Turn 对应一轮用户请求。一个 Turn 可以包含多个 Step。每个 Step 都要能解释模型看到了什么、返回了什么、应用随后采取了什么动作。需要区分请求模型前的失败、模型调用失败和工具失败，避免丢失或重复消费用户输入。
+
+## 第一阶段　真实模型与两轮对话
+
+按依赖顺序推进，每课都能从 `src/index.ts` 单独验证。
+
+- [ ] **1. 模型服务与 Provider**　对照官方 `dsh-llm`、模型 SDK 和兼容客户端，按功能、维护成本和可观测性选型。通过环境变量读取凭据，发出一次真实 DeepSeek 请求并拿到回答。
+- [ ] **2. 模型协议**　用实际响应明确应用消息与 Provider 请求、响应的转换，分开处理文本、结束原因、用量和错误。
+- [ ] **3. 上下文构建**　将系统提示词、当前 Session 的对话历史和本轮输入组装成可检查的请求。区分队列事件与聊天消息，避免重复发送。
+- [ ] **4. 消息驱动**　让运行时进入 `running`，消费 Inbox。用实际输入区分 `next-turn` 和 `next-step`，验证何时领取、确认和归还消息。
+- [ ] **5. 一轮完整执行**　串联 Turn、Step、真实请求和回答。记录用户消息、模型选择、必要的上下文及模型输出。验证成功、失败和再次输入。
+- [ ] **6. 多轮对话**　通过本页的项目代号示例验证上下文连续性，再开一个 Session 验证历史隔离。以实际请求内容为准，逐项检查消息来源和顺序。
+
+## 第二至第七阶段
+
+| 阶段 | 主要学习内容 | 验收场景 |
+| --- | --- | --- |
+| 2. 流式交互 | 流式请求、SSE、AsyncIterable、增量合并、区分推理字段与最终回答、停止生成、Token 用量 | 终端连续提问，边接收边显示。中途停止一次生成后能继续对话，已记录的输出和结束原因可核对。 |
+| 3. 工具调用与 Agent Loop | 工具定义、JSON Schema、注册与参数校验、调用 ID、并行与串行执行、工具结果回传、失败处理、步数限制 | 让 Agent 读取当前项目的 `package.json`，根据真实文件解释依赖。先做只读工具，写入和命令执行前落实权限与确认。 |
+| 4. 上下文工程 | 动态提示词、项目与环境信息、工具可见性、Token 预算、历史裁剪与压缩、长工具结果、记忆与请求重建 | 长对话和大文件结果都能在预算内发出请求，可以追溯保留及省略了哪些信息。 |
+| 5. 持久化与会话服务 | 复用 `SessionDataService` 接入 SQLite，学习 SessionController、会话列表、标题、恢复、模型与 Preset 切换、分支和中断修复 | 退出进程后重新启动，恢复指定会话继续交谈。分支与原会话互不覆盖。 |
+| 6. 工程化与运行分析 | 超时、重试、限流、并发、模型降级、成本、Trace、提示词版本、密钥管理 | 沿一次真实请求定位失败步骤和成本。理解如何避免重试或重复提交带来的重复副作用。 |
+| 7. API 与 Web | 会话 API、实时通信、取消、工具展示、历史与多会话切换、部署 | Web 与终端复用同一个应用服务。用户可以新建会话、发送消息、查看工具执行、停止生成并恢复历史。 |

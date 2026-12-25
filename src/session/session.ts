@@ -1,6 +1,20 @@
-import type { Context } from '@deepseek-ai/cordis'
-import type { SessionData, SessionEvent, SessionEventInput } from './session-data.ts'
-import { frozenSnapshot } from './snapshot.ts'
+import type { SessionEvent, SessionEventInput, SessionEventOf } from './events.ts'
+import type { SessionData } from './types.ts'
+import { Context } from '@deepseek-ai/cordis'
+import { frozenSnapshot } from '../shared/snapshot.ts'
+
+const sessionKey = Symbol('session')
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    readonly [sessionKey]?: Session
+  }
+}
+
+/** 通过此上下文注册的监听器只接收该 Session 实例的事件。 */
+export function forSession(ctx: Context, session: Session): Context {
+  return ctx.extend({ [sessionKey]: session })
+}
 
 export interface SessionRegistration {
   readonly session: Session
@@ -8,9 +22,7 @@ export interface SessionRegistration {
 
   announcement: 'pending' | 'dispatching' | 'complete' | 'failed'
 
-  // 当前是否在提交和分发事件
   publishingEvent: boolean
-
   detachRequested: boolean
   detach: () => void
 }
@@ -33,6 +45,11 @@ export class Session {
     return this.data.seq
   }
 
+  [Context.filter](listenerCtx: Context) {
+    const owner = listenerCtx[sessionKey]
+    return owner === undefined || owner === this
+  }
+
   private requireWritableRegistration(): SessionRegistration {
     const registration = this.getRegistration()
 
@@ -46,14 +63,13 @@ export class Session {
     return registration
   }
 
-  append<T extends SessionEventInput>(input: T): Extract<SessionEvent, { type: T['type'] }>
+  append<T extends SessionEventInput>(input: T): SessionEventOf<T['type']>
   append(input: SessionEventInput): SessionEvent {
     this.requireWritableRegistration()
 
     const snapshot = frozenSnapshot(input)
 
-    // 两次 requireWritableRegistration 执行可以避免 structuredClone 内部产生一些副作用 （getter）
-    // 情况很少
+    // 复制输入时可能触发 getter 并关闭会话，提交前需要再次确认写入权。
     const registration = this.requireWritableRegistration()
 
     const event = Object.freeze({
@@ -77,6 +93,7 @@ export class Session {
 
     try {
       const listeners = ctx.events.dispatch('emit', [
+        this,
         'session/event',
         this,
         event,

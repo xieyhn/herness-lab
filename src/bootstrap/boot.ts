@@ -4,6 +4,8 @@ import { Context } from '@deepseek-ai/cordis'
 import { Include } from '@deepseek-ai/cordis-plugin-include'
 import { Loader } from '@deepseek-ai/cordis-plugin-loader'
 import { auditStartupEntries, inspectEntries } from './audit.ts'
+import { readPatches } from './patches.ts'
+import { loadProfile, projectRootUrl } from './profile.ts'
 
 async function mountRootInclude(ctx: Context, patches: PatchOptions[]): Promise<string> {
   ctx.loader.builtins.include = Include
@@ -24,7 +26,7 @@ export async function boot(patches: PatchOptions[]): Promise<Context> {
   const ctx = new Context()
 
   try {
-    ctx.baseUrl = new URL('../', import.meta.url).href
+    ctx.baseUrl = projectRootUrl
 
     await ctx.plugin(Loader)
 
@@ -41,4 +43,9 @@ export async function boot(patches: PatchOptions[]): Promise<Context> {
 
     throw error
   }
+}
+
+export async function bootProfile(name: string): Promise<Context> {
+  const { layers } = loadProfile(name)
+  return boot(layers.flatMap(layer => readPatches(layer.patchPath)))
 }

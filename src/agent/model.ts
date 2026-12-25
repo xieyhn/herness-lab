@@ -1,11 +1,7 @@
-import type { ModelSelection, SessionEvent } from './session-data.ts'
-import type { Session } from './session.ts'
-
-export interface AgentOptions {
-  readonly provider?: string
-  readonly model?: string
-  readonly reasoningEffort?: string | undefined
-}
+import type { SessionEvent } from '../session/events.ts'
+import type { Session } from '../session/session.ts'
+import type { ModelSelection } from '../session/types.ts'
+import type { AgentOptions } from './types.ts'
 
 function sameSelection(
   previous: ModelSelection | null,
@@ -46,7 +42,6 @@ export class AgentModel {
   ) {}
 
   current(): ModelSelection | undefined {
-    // 拿到当前用户选择过的模型信息
     const recorded = this.readSelection()
 
     if (recorded !== null)

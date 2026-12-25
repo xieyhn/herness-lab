@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { Awaitable } from './types.ts'
 
 export function watchAgentStartup(
   ownerCtx: Context,
@@ -49,7 +50,7 @@ export function watchAgentStartup(
 
 export async function waitForStartupStep<T>(
   signal: AbortSignal,
-  start: () => T | Promise<T>,
+  start: () => Awaitable<T>,
   onLateResult?: (value: T) => Promise<void>,
 ): Promise<T> {
   signal.throwIfAborted()

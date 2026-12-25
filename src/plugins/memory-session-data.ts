@@ -1,7 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { SessionData, SessionDataService, SessionEvent, SessionHeader } from '../session-data.ts'
-import { buildInterruptedTurnClosers } from '../session-repair.ts'
-import { frozenSnapshot } from '../snapshot.ts'
+import type { SessionEvent } from '../session/events.ts'
+import type { SessionData, SessionDataService, SessionHeader } from '../session/types.ts'
+import { buildInterruptedTurnClosers } from '../session/repair.ts'
+import { frozenSnapshot } from '../shared/snapshot.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -93,7 +94,6 @@ export function apply(ctx: Context) {
       const data = new MemorySessionData(record)
 
       try {
-        // 修复异常中断情况的事件列表
         const closers = buildInterruptedTurnClosers(record.events)
 
         if (closers.length)

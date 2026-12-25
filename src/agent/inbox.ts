@@ -1,7 +1,8 @@
-import type { InboxSplice, InboxTarget, SessionEvent } from './session-data.ts'
-import type { Session } from './session.ts'
-import type { UserMessage } from './user-message.ts'
-import { frozenSnapshot } from './snapshot.ts'
+import type { UserMessage } from '../message/user-message.ts'
+import type { SessionEvent } from '../session/events.ts'
+import type { Session } from '../session/session.ts'
+import type { InboxSplice, InboxTarget } from '../session/types.ts'
+import { frozenSnapshot } from '../shared/snapshot.ts'
 
 export type InboxQueues = Readonly<
   Record<InboxTarget, readonly UserMessage[]>
@@ -13,7 +14,7 @@ export interface InboxState {
   readonly interruptedClaims: readonly UserMessage[]
 }
 
-interface InboxNotifications {
+export interface InboxNotifications {
   inserted: (message: UserMessage) => void
   claimed: (message: UserMessage, turn: number) => void
   discarded: (message: UserMessage) => void
