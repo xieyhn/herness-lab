@@ -1,8 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, AgentFactory, AgentHandle, AgentSetup, CreateAgentOptions, ResumeAgentOptions } from './agent.ts'
+import type { AgentFactory, AgentHandle, CreateAgentOptions, ResumeAgentOptions } from './agent.ts'
 import { advanceInbox, initialInbox } from '../agent-inbox.ts'
 import { advanceModelSelection } from '../agent-model.ts'
 import { AgentRuntime } from '../agent-runtime.ts'
+import { waitForStartupStep, watchAgentStartup } from '../agent-startup.ts'
 import { SessionProjection } from '../session-projection.ts'
 
 type AgentRequest
@@ -22,34 +23,6 @@ export const inject = [
   'personaPrefix',
 ]
 
-async function waitForAgentSetup(
-  setup: AgentSetup,
-  agent: Agent,
-  signal: AbortSignal,
-) {
-  signal.throwIfAborted()
-
-  const aborted = Promise.withResolvers<void>()
-
-  const onAbort = () => aborted.resolve()
-
-  signal.addEventListener('abort', onAbort, { once: true })
-
-  try {
-    const result = await Promise.race([
-      setup(agent.ctx, agent),
-      aborted.promise,
-    ])
-
-    signal.throwIfAborted()
-
-    return result
-  }
-  finally {
-    signal.removeEventListener('abort', onAbort)
-  }
-}
-
 export function apply(loopCtx: Context) {
   const modelSelections = new SessionProjection(loopCtx, null, advanceModelSelection)
   const inboxes = new SessionProjection(loopCtx, initialInbox, advanceInbox)
@@ -62,11 +35,25 @@ export function apply(loopCtx: Context) {
   async function initializeAgent(
     ownerCtx: Context,
     request: AgentRequest,
+    startup: ReturnType<typeof watchAgentStartup>,
   ): Promise<AgentHandle> {
     const { agentOptions = {}, setup } = request.options
-    const data = request.mode === 'create'
-      ? await loopCtx.sessionData.create(request.options.sessionId, request.options.meta)
-      : await loopCtx.sessionData.open(request.options.resumeSessionId)
+
+    const data = await waitForStartupStep(
+      startup.signal,
+      () => request.mode === 'create'
+        ? loopCtx.sessionData.create(request.options.sessionId, request.options.meta)
+        : loopCtx.sessionData.open(request.options.resumeSessionId),
+      async (lateData) => {
+        try {
+          await lateData.close()
+        }
+        catch (error) {
+          loopCtx.logger.warn(`取消启动后关闭会话 ${lateData.header.id} 失败`, error)
+        }
+      },
+    )
+
     const sessionId = data.header.id
 
     let detachSession: (() => void) | undefined
@@ -114,11 +101,12 @@ export function apply(loopCtx: Context) {
     }
 
     try {
-      loopLifetime.signal.throwIfAborted()
+      const { session, history } = await waitForStartupStep(
+        startup.signal,
+        () => loopCtx.sessions.prepare(data, request.mode, startup.signal),
+      )
 
-      const { session, history } = await loopCtx.sessions.prepare(data, request.mode)
-
-      loopLifetime.signal.throwIfAborted()
+      startup.signal.throwIfAborted()
 
       loopCtx.agents.prepareTurnBoundary(session, history)
       modelSelections.prepare(session, history)
@@ -149,7 +137,7 @@ export function apply(loopCtx: Context) {
       return await agent.runMaintenance(async (maintenanceSignal) => {
         const signal = AbortSignal.any([
           maintenanceSignal,
-          loopLifetime.signal,
+          startup.signal,
         ])
 
         signal.throwIfAborted()
@@ -168,10 +156,9 @@ export function apply(loopCtx: Context) {
         signal.throwIfAborted()
 
         if (setup) {
-          const setupCommit = await waitForAgentSetup(
-            setup,
-            agent,
+          const setupCommit = await waitForStartupStep(
             signal,
+            () => setup(agent.ctx, agent),
           )
 
           signal.throwIfAborted()
@@ -190,6 +177,8 @@ export function apply(loopCtx: Context) {
         await loopCtx.agents.announce(agent, source, signal)
 
         signal.throwIfAborted()
+
+        startup.stopWatching()
 
         return {
           agent,
@@ -214,14 +203,23 @@ export function apply(loopCtx: Context) {
   async function startAgent(ownerCtx: Context, request: AgentRequest) {
     loopLifetime.signal.throwIfAborted()
 
-    const startup = initializeAgent(ownerCtx, request)
-    pendingStarts.add(startup)
+    const startup = watchAgentStartup(
+      ownerCtx,
+      loopLifetime.signal,
+      request.options.signal,
+    )
+
+    const pending = initializeAgent(ownerCtx, request, startup)
+
+    pendingStarts.add(pending)
 
     try {
-      return await startup
+      return await pending
     }
     finally {
-      pendingStarts.delete(startup)
+      pendingStarts.delete(pending)
+      startup.stopWatching()
+      await startup.unbindOwner()
     }
   }
 

@@ -33,13 +33,19 @@ export default class SessionStore extends Service {
       throw new Error(`会话 ${id} 已登记`)
   }
 
-  async prepare(data: SessionData, mode: 'create' | 'restore') {
+  async prepare(
+    data: SessionData,
+    mode: 'create' | 'restore',
+    signal?: AbortSignal,
+  ) {
     const { id } = data.header
 
     this.assertIdAvailable(id)
 
     const session = new Session(data, () => this.registrationsById.get(id))
     const history = await data.readEvents()
+
+    signal?.throwIfAborted()
 
     if (mode === 'create' || history.at(-1)?.type === 'session/end-seed')
       return { session, history }

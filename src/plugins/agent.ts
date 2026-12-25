@@ -78,6 +78,7 @@ export type AgentSetup = (
 interface AgentStartOptions {
   agentOptions?: AgentOptions
   setup?: AgentSetup
+  signal?: AbortSignal
 }
 
 export interface CreateAgentOptions extends AgentStartOptions {
