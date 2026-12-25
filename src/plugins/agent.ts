@@ -66,15 +66,27 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-export interface CreateAgentOptions {
-  sessionId: string
-  meta?: SessionHeaderMeta
-  agentOptions?: AgentOptions
+export interface AgentSetupCommit {
+  commit: () => undefined
 }
 
-export interface ResumeAgentOptions {
-  resumeSessionId: string
+export type AgentSetup = (
+  agentCtx: Context,
+  agent: Agent,
+) => void | AgentSetupCommit | Promise<void | AgentSetupCommit>
+
+interface AgentStartOptions {
   agentOptions?: AgentOptions
+  setup?: AgentSetup
+}
+
+export interface CreateAgentOptions extends AgentStartOptions {
+  sessionId: string
+  meta?: SessionHeaderMeta
+}
+
+export interface ResumeAgentOptions extends AgentStartOptions {
+  resumeSessionId: string
 }
 
 export interface Agent {

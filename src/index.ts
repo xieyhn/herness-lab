@@ -1,41 +1,82 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { AgentSetup } from './plugins/agent.ts'
 import assert from 'node:assert/strict'
 import { boot } from './boot.ts'
 import { readPatches } from './compose.ts'
 import { loadProfile } from './profile.ts'
-import { createUserMessage } from './user-message.ts'
 
-async function verifyAgentScope(ctx: Context) {
-  const globalEvents: string[] = []
-  const localEvents: string[] = []
+async function verifyAgentSetup(ctx: Context) {
+  const sessionId = 'setup'
+  const selection = { provider: 'lab', model: 'chat' }
+  const enabledModels = new Set([selection.model])
+  const events: string[] = []
 
-  ctx.on('agent/inbox/inserted', ({ agent }) => {
-    globalEvents.push(agent.sessionId)
+  const setupModel: AgentSetup = async (agentCtx, agent) => {
+    assert.equal(ctx.sessions.get(sessionId), agent.session)
+    assert.equal(ctx.agents.get(sessionId), undefined)
+
+    await agentCtx.plugin((pluginCtx) => {
+      pluginCtx.on('agent/created', ({ agent: created }) => {
+        assert.equal(ctx.agents.get(sessionId), created)
+
+        events.push(`created:${created.model.current()?.model}`)
+
+        return undefined
+      })
+
+      pluginCtx.effect(() => () => {
+        events.push('cleanup')
+      })
+    })
+
+    return {
+      commit() {
+        assert.equal(ctx.agents.get(sessionId), undefined)
+
+        if (!enabledModels.has(selection.model))
+          throw new Error('模型已停用')
+
+        agent.model.select(selection)
+
+        return undefined
+      },
+    }
+  }
+
+  const handle = await ctx.agents.create({
+    sessionId,
+    setup: setupModel,
   })
 
-  const handleA = await ctx.agents.create({ sessionId: 'A' })
-  const handleB = await ctx.agents.create({ sessionId: 'B' })
+  await handle.dispose()
 
-  handleA.agent.ctx.on('agent/inbox/inserted', ({ agent }) => {
-    localEvents.push(agent.sessionId)
-  })
+  await assert.rejects(
+    ctx.agents.resume({
+      resumeSessionId: sessionId,
 
-  handleA.agent.ctx.effect(() => () => {
-    localEvents.push('cleanup')
-  })
+      async setup(agentCtx, agent) {
+        assert.deepEqual(agent.model.current(), selection)
 
-  handleA.agent.inbox.append('next-turn', createUserMessage('给 A'))
-  handleB.agent.inbox.append('next-turn', createUserMessage('给 B'))
+        const prepared = await setupModel(agentCtx, agent)
 
-  assert.deepEqual(globalEvents, ['A', 'B'])
-  assert.deepEqual(localEvents, ['A'])
+        enabledModels.delete(selection.model)
 
-  await handleA.dispose()
+        return prepared
+      },
+    }),
+    /模型已停用/,
+  )
 
-  assert.deepEqual(localEvents, ['A', 'cleanup'])
+  assert.deepEqual(events, [
+    'created:chat',
+    'cleanup',
+    'cleanup',
+  ])
 
-  await handleB.dispose()
+  assert.equal(ctx.agents.get(sessionId), undefined)
+  assert.equal(ctx.sessions.get(sessionId), undefined)
 }
+
 async function main() {
   const patches = loadProfile('web').layers.flatMap(
     layer => readPatches(layer.patchPath),
@@ -44,9 +85,9 @@ async function main() {
   const ctx = await boot(patches)
 
   try {
-    await verifyAgentScope(ctx)
+    await verifyAgentSetup(ctx)
 
-    console.log('Agent 作用域验证通过')
+    console.log('Agent setup 与 commit 验证通过')
   }
   finally {
     await ctx.fiber.dispose()

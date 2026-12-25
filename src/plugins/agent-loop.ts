@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { AgentFactory, AgentHandle, CreateAgentOptions, ResumeAgentOptions } from './agent.ts'
+import type { Agent, AgentFactory, AgentHandle, AgentSetup, CreateAgentOptions, ResumeAgentOptions } from './agent.ts'
 import { advanceInbox, initialInbox } from '../agent-inbox.ts'
 import { advanceModelSelection } from '../agent-model.ts'
 import { AgentRuntime } from '../agent-runtime.ts'
@@ -22,6 +22,34 @@ export const inject = [
   'personaPrefix',
 ]
 
+async function waitForAgentSetup(
+  setup: AgentSetup,
+  agent: Agent,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+
+  const aborted = Promise.withResolvers<void>()
+
+  const onAbort = () => aborted.resolve()
+
+  signal.addEventListener('abort', onAbort, { once: true })
+
+  try {
+    const result = await Promise.race([
+      setup(agent.ctx, agent),
+      aborted.promise,
+    ])
+
+    signal.throwIfAborted()
+
+    return result
+  }
+  finally {
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
 export function apply(loopCtx: Context) {
   const modelSelections = new SessionProjection(loopCtx, null, advanceModelSelection)
   const inboxes = new SessionProjection(loopCtx, initialInbox, advanceInbox)
@@ -35,7 +63,7 @@ export function apply(loopCtx: Context) {
     ownerCtx: Context,
     request: AgentRequest,
   ): Promise<AgentHandle> {
-    const { agentOptions = {} } = request.options
+    const { agentOptions = {}, setup } = request.options
     const data = request.mode === 'create'
       ? await loopCtx.sessionData.create(request.options.sessionId, request.options.meta)
       : await loopCtx.sessionData.open(request.options.resumeSessionId)
@@ -138,6 +166,20 @@ export function apply(loopCtx: Context) {
         agent.inbox.restoreInterrupted()
 
         signal.throwIfAborted()
+
+        if (setup) {
+          const setupCommit = await waitForAgentSetup(
+            setup,
+            agent,
+            signal,
+          )
+
+          signal.throwIfAborted()
+
+          setupCommit?.commit()
+
+          signal.throwIfAborted()
+        }
 
         detachAgent = loopCtx.agents.enter(agent)
 
