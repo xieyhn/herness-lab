@@ -1,19 +1,18 @@
-import { buildModelContext } from './agent/model-context.ts'
 import { bootProfile } from './bootstrap/boot.ts'
 
 async function main() {
   const ctx = await bootProfile('web')
 
   try {
-    let activeFile: string | undefined
+    const visibleTools = new Set<string>()
 
     const { agent } = await ctx.agents.create({
-      sessionId: 'dynamic-prompt',
+      sessionId: 'tool-visibility',
       agentOptions: {
         provider: 'deepseek-official',
         model: 'deepseek-flash',
-        maxStepsPerTurn: 1,
-        getActiveFile: () => activeFile,
+        maxStepsPerTurn: 2,
+        isToolVisible: name => visibleTools.has(name),
       },
     })
 
@@ -23,20 +22,27 @@ async function main() {
       failure = error
     })
 
+    agent.ctx.on('session/event', (_, event) => {
+      if (event.type === 'request/prepared') {
+        const { turn, step, config } = event.data
+        const names = config.tools.map(tool => tool.name)
+
+        console.log(`\n[${turn}.${step}] 可用工具 ${names.join('、') || '无'}`)
+      }
+
+      if (event.type === 'tool/result') {
+        const { outcome } = event.data.result
+
+        console.log(`\n[工具结果] ${outcome.ok ? '成功' : outcome.error}`)
+      }
+    })
+
     agent.ctx.on('agent/assistant-stream', ({ text }) => {
       process.stdout.write(text)
     })
 
-    const files = [
-      'src/agent/types.ts',
-      'src/agent/types.ts',
-      'src/tools/types.ts',
-    ]
-
-    for (const file of files) {
-      activeFile = file
-
-      agent.send('请只回答项目名、当前文件的相对路径和 Node.js 版本，不调用工具。')
+    async function ask() {
+      agent.send('请核实项目 devDependencies 中 typescript 的版本声明。本轮已有结果就直接回答，无法读取就说无法核实。')
 
       await agent.whenIdle()
       console.log()
@@ -45,18 +51,11 @@ async function main() {
         throw failure
     }
 
-    const history = await agent.session.readEvents()
+    await ask()
 
-    for (const event of history) {
-      if (event.type === 'system/message')
-        console.log(`[写入系统提示词 #${event.seq}]`)
+    visibleTools.add('read_package_dependencies')
 
-      if (event.type === 'request/prepared') {
-        const { systemPrompt } = buildModelContext(history, event.seq)
-
-        console.log(`[第 ${event.data.turn} 轮 · 第 ${event.data.step} 步]\n${systemPrompt}`)
-      }
-    }
+    await ask()
   }
   finally {
     await ctx.fiber.dispose()

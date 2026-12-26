@@ -11,3 +11,10 @@ export interface ToolDefinition {
   parallelSafe?: boolean
   execute: (input: unknown) => Promise<JSONType>
 }
+
+export type ToolFilter = (name: string) => boolean
+
+export interface StepTools {
+  schemas: ToolSchema[]
+  resolve: (name: string) => ToolDefinition | undefined
+}

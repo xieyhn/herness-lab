@@ -46,7 +46,7 @@ async function runStep(
       session.append({ type: 'user/message', data: message })
     }
 
-    const { result, tools } = await generateStepReply(
+    const { result, stepTools } = await generateStepReply(
       context,
       position,
       selection,
@@ -62,7 +62,7 @@ async function runStep(
     if (result.finishReason === 'tool-calls') {
       const calls = result.content.filter(block => block.type === 'tool-call')
 
-      await executeToolCalls(context, position, calls, tools)
+      await executeToolCalls(context, position, calls, stepTools)
     }
 
     return result.finishReason

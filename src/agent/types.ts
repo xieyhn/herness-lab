@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '../session/session.ts'
 import type { InboxTarget, ModelSelection, SessionHeaderMeta } from '../session/types.ts'
+import type { ToolFilter } from '../tools/types.ts'
 import type { AgentEvents } from './events.ts'
 import type { AgentInbox } from './inbox.ts'
 import type { AgentModel } from './model.ts'
@@ -11,6 +12,7 @@ export type Awaitable<T> = T | Promise<T>
 export interface AgentOptions extends Partial<Pick<ModelSelection, 'provider' | 'model'>> {
   // 返回允许发给模型的项目相对路径
   getActiveFile?: () => string | undefined
+  isToolVisible?: ToolFilter
   maxTokens?: number
   maxStepsPerTurn: number
   maxParallelToolCalls: number

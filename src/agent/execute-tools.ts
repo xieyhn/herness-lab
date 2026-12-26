@@ -1,27 +1,25 @@
 import type { ToolCallBlock, ToolResultBlock } from '../message/types.ts'
 import type { StepPosition } from '../session/events.ts'
-import type { ToolSchema } from '../tools/types.ts'
+import type { StepTools } from '../tools/types.ts'
 import type { TurnContext } from './types.ts'
 import pLimit from 'p-limit'
 import { ZodError } from 'zod'
 
 async function executeOne(
-  { agent, signal }: TurnContext,
+  signal: AbortSignal,
   call: ToolCallBlock,
-  allowedNames: Set<string>,
-  parallel: boolean,
+  stepTools: StepTools,
 ): Promise<ToolResultBlock['outcome']> {
   if (signal.aborted)
     return { ok: false, error: '用户已停止生成，本次调用未执行。' }
 
-  if (!allowedNames.has(call.name))
-    return { ok: false, error: '本次请求没有提供该工具。' }
+  const tool = stepTools.resolve(call.name)
 
-  if (parallel && !agent.ctx.tools.canRunInParallel(call.name))
-    return { ok: false, error: '工具并发设置已变化，本次调用未执行。' }
+  if (!tool)
+    return { ok: false, error: '本次请求未提供该工具，或该工具已不可用。' }
 
   try {
-    const value = await agent.ctx.tools.execute(call.name, call.input)
+    const value = await tool.execute(call.input)
 
     return { ok: true, value }
   }
@@ -62,18 +60,16 @@ export async function executeToolCalls(
   context: TurnContext,
   position: StepPosition,
   calls: ToolCallBlock[],
-  tools: ToolSchema[],
+  stepTools: StepTools,
 ) {
-  const { session, ctx, options } = context.agent
-  const allowedNames = new Set(tools.map(tool => tool.name))
+  const { session, options } = context.agent
   const limit = pLimit(options.maxParallelToolCalls)
 
   function canRunInParallel(name: string) {
-    return allowedNames.has(name) && ctx.tools.canRunInParallel(name)
+    return stepTools.resolve(name)?.parallelSafe === true
   }
 
   for (const group of groupToolCalls(calls, canRunInParallel)) {
-    const parallel = group.length > 1 && options.maxParallelToolCalls > 1
     const completed: ToolResultBlock[] = []
     let nextResultIndex = 0
 
@@ -83,7 +79,7 @@ export async function executeToolCalls(
         data: { ...position, call },
       })
 
-      const outcome = await executeOne(context, call, allowedNames, parallel)
+      const outcome = await executeOne(context.signal, call, stepTools)
 
       completed[index] = {
         type: 'tool-result',

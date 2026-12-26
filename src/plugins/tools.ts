@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { ToolDefinition } from '../tools/types.ts'
+import type { StepTools, ToolDefinition, ToolFilter } from '../tools/types.ts'
 import { Service } from '@deepseek-ai/cordis'
 import { frozenSnapshot } from '../shared/snapshot.ts'
 
@@ -23,11 +23,11 @@ export default class ToolsService extends Service {
       if (this.toolsByName.has(name))
         throw new Error(`工具已注册 ${name}`)
 
-      this.toolsByName.set(name, {
+      this.toolsByName.set(name, Object.freeze({
         schema: frozenSnapshot(tool.schema),
         parallelSafe: tool.parallelSafe === true,
-        execute: input => tool.execute(input),
-      })
+        execute: tool.execute.bind(tool),
+      }))
 
       return () => {
         this.toolsByName.delete(name)
@@ -35,20 +35,24 @@ export default class ToolsService extends Service {
     }, `tools.register(${name})`)
   }
 
-  listSchemas() {
-    return Array.from(this.toolsByName.values(), tool => tool.schema)
-  }
+  captureForStep(isVisible: ToolFilter = () => true): StepTools {
+    const declared = new Map<string, ToolDefinition>()
 
-  canRunInParallel(name: string) {
-    return this.toolsByName.get(name)?.parallelSafe === true
-  }
+    for (const [name, tool] of this.toolsByName) {
+      if (isVisible(name))
+        declared.set(name, tool)
+    }
 
-  async execute(name: string, input: unknown) {
-    const tool = this.toolsByName.get(name)
+    return {
+      schemas: Array.from(declared.values(), tool => tool.schema),
+      resolve: (name) => {
+        const tool = declared.get(name)
 
-    if (!tool)
-      throw new Error(`未注册的工具 ${name}`)
+        if (!tool || !isVisible(name) || this.toolsByName.get(name) !== tool)
+          return undefined
 
-    return tool.execute(input)
+        return tool
+      },
+    }
   }
 }

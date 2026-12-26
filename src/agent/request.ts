@@ -27,6 +27,7 @@ export async function generateStepReply(
 
   const lastRequest = history.findLast(event => event.type === 'request/prepared')
   const maxTokens = agent.options.maxTokens ?? lastRequest?.data.config.maxTokens ?? 256
+  const stepTools = agent.ctx.tools.captureForStep(agent.options.isToolVisible)
 
   const prepared = session.append({
     type: 'request/prepared',
@@ -36,7 +37,7 @@ export async function generateStepReply(
         provider: selection.provider,
         model: selection.model,
         maxTokens,
-        tools: agent.ctx.tools.listSchemas(),
+        tools: stepTools.schemas,
       },
     },
   })
@@ -54,10 +55,7 @@ export async function generateStepReply(
 
     requestSignal.throwIfAborted()
 
-    return {
-      result,
-      tools: prepared.data.config.tools,
-    }
+    return { result, stepTools }
   }
   catch (error) {
     if (!signal.aborted) {
