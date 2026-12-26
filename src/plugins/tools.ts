@@ -25,6 +25,7 @@ export default class ToolsService extends Service {
 
       this.toolsByName.set(name, {
         schema: frozenSnapshot(tool.schema),
+        parallelSafe: tool.parallelSafe === true,
         execute: input => tool.execute(input),
       })
 
@@ -36,6 +37,10 @@ export default class ToolsService extends Service {
 
   listSchemas() {
     return Array.from(this.toolsByName.values(), tool => tool.schema)
+  }
+
+  canRunInParallel(name: string) {
+    return this.toolsByName.get(name)?.parallelSafe === true
   }
 
   async execute(name: string, input: unknown) {

@@ -11,6 +11,7 @@ import { AgentRuntime } from './runtime.ts'
 import { waitForStartupStep, watchAgentStartup } from './startup.ts'
 
 const DEFAULT_MAX_STEPS_PER_TURN = 4
+const DEFAULT_MAX_PARALLEL_TOOL_CALLS = 2
 
 interface StartRequest extends AgentStartOptions {
   mode: SessionMode
@@ -53,12 +54,16 @@ export function createAgentFactory(loopCtx: Context) {
   ): Promise<AgentHandle> {
     const agentOptions: AgentOptions = {
       maxStepsPerTurn: DEFAULT_MAX_STEPS_PER_TURN,
+      maxParallelToolCalls: DEFAULT_MAX_PARALLEL_TOOL_CALLS,
       ...request.agentOptions,
     }
-    const { maxStepsPerTurn } = agentOptions
 
-    if (!Number.isSafeInteger(maxStepsPerTurn) || maxStepsPerTurn < 1)
-      throw new RangeError('maxStepsPerTurn 必须是正安全整数')
+    for (const key of ['maxStepsPerTurn', 'maxParallelToolCalls'] as const) {
+      const value = agentOptions[key]
+
+      if (!Number.isSafeInteger(value) || value < 1)
+        throw new RangeError(`${key} 必须是正安全整数`)
+    }
 
     const data = await waitForStartupStep(startup.signal, request.acquireData, releaseLateData)
     const lifecycle = new AgentLifecycle(loopCtx, data, active)

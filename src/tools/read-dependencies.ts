@@ -1,3 +1,4 @@
+import type { ToolDefinition } from './types.ts'
 import { readFile } from 'node:fs/promises'
 import z from 'zod'
 
@@ -14,8 +15,9 @@ const inputSchema = z.strictObject({
     .describe(`dependencies 为运行依赖，devDependencies 为开发依赖`),
 })
 
-export function createReadDependenciesTool(packageUrl: URL) {
+export function createReadDependenciesTool(packageUrl: URL): ToolDefinition {
   return {
+    parallelSafe: true,
     schema: {
       name: 'read_package_dependencies',
       description: '读取当前项目 package.json 中指定分组的依赖名称和版本声明。',

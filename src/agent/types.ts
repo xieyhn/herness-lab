@@ -11,6 +11,7 @@ export type Awaitable<T> = T | Promise<T>
 export interface AgentOptions extends Partial<Pick<ModelSelection, 'provider' | 'model'>> {
   maxTokens?: number
   maxStepsPerTurn: number
+  maxParallelToolCalls: number
   reasoningEffort?: ModelSelection['reasoningEffort']
 }
 

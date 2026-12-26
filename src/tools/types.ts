@@ -8,5 +8,6 @@ export interface ToolSchema {
 
 export interface ToolDefinition {
   schema: ToolSchema
+  parallelSafe?: boolean
   execute: (input: unknown) => Promise<JSONType>
 }
