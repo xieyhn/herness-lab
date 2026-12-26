@@ -1,67 +1,41 @@
-import type { Agent } from './agent/types.ts'
-import { buildModelContext } from './agent/model-context.ts'
 import { bootProfile } from './bootstrap/boot.ts'
-
-async function ask(agent: Agent, question: string) {
-  const { session } = agent
-  const startSeq = session.seq
-
-  agent.send(question)
-  await agent.whenIdle()
-
-  const history = await session.readEvents()
-  const turnEvents = history.filter(event => event.seq >= startSeq)
-
-  const request = turnEvents.find(event => event.type === 'request/prepared')
-  const reply = turnEvents.find(event => event.type === 'assistant/message')
-
-  if (!request || !reply) {
-    const failed = turnEvents.find(event => event.type === 'request/failed')
-
-    if (failed)
-      console.error(failed.data.failure)
-
-    throw new Error(`会话 ${session.id} 本轮没有收到回答`)
-  }
-
-  const { messages } = buildModelContext(history, request.seq)
-
-  console.log(`会话 ${session.id} · 第 ${request.data.turn} 轮`)
-
-  console.table(messages.map(message => ({
-    role: message.role,
-    text: message.content.map(block => block.text).join(''),
-  })))
-
-  console.log('本轮回答', reply.data.text)
-}
+import { createUserMessage } from './message/user-message.ts'
 
 async function main() {
   const ctx = await bootProfile('web')
 
   try {
-    const agentOptions = {
+    const question = createUserMessage('用三句话解释异步生成器，并举一个例子。')
+
+    const stream = ctx.llm.streamText({
       provider: 'deepseek-official',
       model: 'deepseek-flash',
-      maxTokens: 96,
+      systemPrompt: '你是一名 TypeScript 老师。',
+      messages: [question],
+      maxTokens: 256,
+      signal: AbortSignal.timeout(30_000),
+    })
+
+    let displayedText = ''
+    let deltaCount = 0
+
+    for await (const chunk of stream) {
+      if (chunk.type === 'text-delta') {
+        deltaCount += 1
+        displayedText += chunk.text
+        process.stdout.write(chunk.text)
+        continue
+      }
+
+      const { text, finishReason, usage } = chunk.result
+
+      console.log('\n', {
+        deltaCount,
+        sameText: displayedText === text,
+        finishReason,
+        usage,
+      })
     }
-
-    const question = '刚才的代号是什么？'
-
-    const { agent: agentA } = await ctx.agents.create({
-      sessionId: 'A',
-      agentOptions,
-    })
-
-    await ask(agentA, '项目代号是青松-731。只回复“收到”，不要重复代号。')
-    await ask(agentA, question)
-
-    const { agent: agentB } = await ctx.agents.create({
-      sessionId: 'B',
-      agentOptions,
-    })
-
-    await ask(agentB, question)
   }
   finally {
     await ctx.fiber.dispose()
@@ -71,7 +45,7 @@ async function main() {
 main().catch((error) => {
   const message = error instanceof Error
     ? error.message
-    : '会话运行失败'
+    : '流式请求失败'
 
   console.error(message)
   process.exitCode = 1

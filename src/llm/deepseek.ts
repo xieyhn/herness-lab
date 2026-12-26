@@ -16,12 +16,11 @@ function createClient() {
   })
 }
 
-function toDeepSeekRequest(request: AdapterRequest): Anthropic.MessageCreateParamsNonStreaming {
+function toDeepSeekRequest(request: AdapterRequest): Anthropic.MessageStreamParams {
   return {
     model: request.model,
     ...(request.systemPrompt && { system: request.systemPrompt }),
     max_tokens: request.maxTokens,
-    stream: false,
     thinking: { type: 'disabled' },
     messages: request.messages.map(({ role, content }) => ({
       role,
@@ -82,30 +81,51 @@ function toTextResult(response: Anthropic.Message): GenerateTextResult {
   }
 }
 
+function readTextDelta(event: Anthropic.MessageStreamEvent) {
+  if (event.type === 'content_block_start' && event.content_block.type === 'text')
+    return event.content_block.text
+
+  if (event.type === 'content_block_delta' && event.delta.type === 'text_delta')
+    return event.delta.text
+}
+
 export function createDeepSeekAdapter(): LlmAdapter {
   let client: Anthropic | undefined
 
-  return async (request) => {
-    client ??= createClient()
-
+  return async function* (request) {
     const { signal } = request
+    signal.throwIfAborted()
+
+    client ??= createClient()
     const body = toDeepSeekRequest(request)
 
-    let response: Anthropic.Message
-
     try {
-      response = await client.messages.create(body, { signal })
+      const stream = client.messages.stream(body, { signal })
+
+      for await (const event of stream) {
+        signal.throwIfAborted()
+
+        const text = readTextDelta(event)
+
+        if (text)
+          yield { type: 'text-delta', text }
+      }
+      const response = await stream.finalMessage()
+      signal.throwIfAborted()
+
+      const result = toTextResult(response)
+      yield { type: 'finish', result }
     }
     catch (error) {
       signal.throwIfAborted()
 
-      if (error instanceof Anthropic.APIError) {
+      if (error instanceof Anthropic.APIError)
         throw new LlmError('DeepSeek 请求失败', { kind: 'request', status: error.status }, { cause: error })
-      }
+
+      if (error instanceof Anthropic.AnthropicError)
+        throw new LlmError('DeepSeek 流式响应读取失败', { kind: 'stream' }, { cause: error })
 
       throw error
     }
-
-    return toTextResult(response)
   }
 }

@@ -29,7 +29,7 @@ export default class LlmService extends Service {
     }, `llm.registerAdapter(${provider})`)
   }
 
-  async generateText({ provider, ...request }: GenerateTextRequest) {
+  streamText({ provider, ...request }: GenerateTextRequest) {
     const adapter = this.adapters.get(provider)
 
     if (!adapter)
@@ -38,5 +38,14 @@ export default class LlmService extends Service {
     request.signal.throwIfAborted()
 
     return adapter(request)
+  }
+
+  async generateText(request: GenerateTextRequest) {
+    for await (const chunk of this.streamText(request)) {
+      if (chunk.type === 'finish')
+        return chunk.result
+    }
+
+    throw new LlmError('响应流缺少最终结果', { kind: 'stream' })
   }
 }

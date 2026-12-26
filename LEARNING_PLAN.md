@@ -4,9 +4,9 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第一阶段 6 课已完成，已核对多轮上下文和不同 Session 的历史隔离。下一课是第二阶段第 1 课「Provider 流式文本」，通过现有 SDK 接收 DeepSeek 流式响应，用同一次请求提供增量文本和完整结果。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
+**当前进度**　第二阶段第 1 课已完成，DeepSeek Provider 已能在一次请求中提供增量文本和完整结果。下一课是第二阶段第 2 课「Agent 实时输出」，让 `agent.send()` 发起的请求也能实时显示正文，并在生成结束后核对会话记录。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
 
-**近期验收**　发起一次流式请求，终端随文本到达逐段显示。结束时核对已显示文本与完整回答一致，结束原因和 Token 用量只结算一次。原有 Agent 调用仍可获得完整结果并写入 Session。
+**近期验收**　通过 `agent.ctx` 订阅当前 Agent 的 `agent/assistant-stream` 事件，发送一个问题。终端只展示本次请求的正文增量。正常完成后，Session 中应有一条 `assistant/message`，正文与实时显示一致，用量随最终结果记录一次。
 
 ## 已完成的基础
 
@@ -17,14 +17,15 @@
 | 消息与模型选择 | 消息入队、领取、归还和恢复，记录模型选择 | [用户消息](./src/message/user-message.ts)、[Inbox](./src/agent/inbox.ts)、[模型选择](./src/agent/model.ts) |
 | Agent 启动 | 注册工厂、创建和恢复实例、装配局部插件、处理启动取消 | [插件入口](./src/plugins/agent-loop.ts)、[注册表](./src/plugins/agent.ts)、[工厂](./src/agent/factory.ts)、[启动取消](./src/agent/startup.ts) |
 | 运行时 | 管理维护任务、作用域、事件分发和资源回收 | [运行时](./src/agent/runtime.ts)、[作用域](./src/agent/scope.ts)、[事件](./src/agent/events.ts)、[生命周期](./src/agent/lifecycle.ts) |
-| 模型调用 | 按 Provider 路由请求，通过 DeepSeek Messages API 获取非流式文本回答 | [请求类型](./src/llm/types.ts)、[LLM 服务](./src/plugins/llm.ts)、[Provider 注册](./src/plugins/llm-deepseek.ts)、[DeepSeek 适配器](./src/llm/deepseek.ts) |
+| 模型调用 | 按 Provider 路由请求，通过 DeepSeek Messages API 获取文本回答 | [请求类型](./src/llm/types.ts)、[LLM 服务](./src/plugins/llm.ts)、[Provider 注册](./src/plugins/llm-deepseek.ts)、[DeepSeek 适配器](./src/llm/deepseek.ts) |
 | 模型协议 | 保留截断的文本和用量，区分拒答、无效响应、请求失败与取消 | [结果与用量](./src/llm/types.ts)、[协议转换](./src/llm/deepseek.ts)、[调用错误](./src/llm/error.ts) |
 | 上下文构建 | 取最新的系统提示词，按顺序组装用户和助手消息，排除仍在 Inbox 排队的内容 | [消息类型](./src/message/types.ts)、[会话事件](./src/session/events.ts)、[上下文构建](./src/agent/model-context.ts) |
 | 消息驱动 | 按 Turn 和 Step 消费队列，在 `step/start` 确认领取，失败时归还尚未确认的消息 | [运行时](./src/agent/runtime.ts)、[轮次执行](./src/agent/turn.ts)、[Inbox](./src/agent/inbox.ts)、[事件通知](./src/agent/events.ts) |
 | 一轮完整执行 | 记录有效请求参数，通过事件序号还原上下文、关联失败记录，恢复会话时沿用上次的输出上限 | [模型请求](./src/agent/request.ts)、[事件定义](./src/session/events.ts)、[上下文构建](./src/agent/model-context.ts)、[调用错误](./src/llm/error.ts) |
-| 多轮对话 | 会话 A 的追问携带上一轮的用户消息和助手回答，会话 B 的相同追问只包含自己的输入 | [入口](./src/index.ts)、[模型上下文](./src/agent/model-context.ts)、[会话存储](./src/plugins/memory-session-data.ts) |
+| 多轮对话 | 会话 A 的追问携带上一轮的用户消息和助手回答，会话 B 的相同追问只包含自己的输入 | [模型上下文](./src/agent/model-context.ts)、[会话存储](./src/plugins/memory-session-data.ts) |
+| Provider 流式文本 | 从 SSE 事件提取正文增量，用同一条流的最终消息获取完整文本、结束原因和 Token 用量，识别异常断流 | [流式事件类型](./src/llm/types.ts)、[DeepSeek 适配器](./src/llm/deepseek.ts)、[LLM 服务](./src/plugins/llm.ts) |
 
-当前通过 `web` Profile 加载插件。终端入口在会话 A 告诉模型一个项目代号并追问，再将同一句追问发到新会话 B。两次提问和一次独立追问对应的请求分别包含 1、3、1 条对话消息。内存存储只支持同一进程中的会话恢复。
+当前通过 `web` Profile 加载插件。终端入口直接调用 `ctx.llm.streamText()` 逐段显示正文，比较增量拼接文本与最终回答。Agent 路径使用 `generateText()` 读取同一类流的最终结果。内存存储只支持同一进程中的会话恢复。
 
 ### 从现有代码接着学
 
@@ -34,6 +35,7 @@
 4. 从[运行时](./src/agent/runtime.ts)的 `send → driveInbox` 跟到[轮次执行](./src/agent/turn.ts)的 `runTurn → runStep`。对照 [Inbox](./src/agent/inbox.ts) 和 [buildModelContext](./src/agent/model-context.ts)，观察消息何时离开队列、确认领取并写入 `user/message`。
 5. [模型选择](./src/agent/model.ts) 优先使用会话记录，其次使用创建 Agent 时传入的 Provider 和模型。[LLM 服务](./src/plugins/llm.ts) 按 Provider 找到[适配器](./src/llm/deepseek.ts)。从 `toDeepSeekRequest()` 看发送的字段，从 `toTextResult()` 和 `toTokenUsage()` 看响应如何转换为应用结果。
 6. [generateStepReply](./src/agent/request.ts) 记录 `request/prepared`。在同一 Session 内，用它的 `seq` 作为 [buildModelContext](./src/agent/model-context.ts) 的截止位置，通过 `request/failed` 的 `data.requestSeq` 关联调用失败。对照适配器传给 SDK 的 `body.messages` 检查实际请求。
+7. 在 [DeepSeek 适配器](./src/llm/deepseek.ts) 中，`readTextDelta()` 提取正文，`stream.finalMessage()` 提供完整响应。[LLM 服务](./src/plugins/llm.ts) 的 `streamText()` 暴露事件流，`generateText()` 从 `finish` 取得完整结果。
 
 ## 一次请求的完整流程
 
@@ -60,7 +62,7 @@
 
 ## 第二阶段　流式交互
 
-- [ ] **1. Provider 流式文本**　用 SDK 接收 SSE，把文本增量和最终结果转换为应用内的异步事件流，保留获取完整回答的方式。
+- [x] **1. Provider 流式文本**　用 SDK 接收 SSE，把文本增量和最终结果转换为应用内的异步事件流，保留获取完整回答的方式。
 - [ ] **2. Agent 实时输出**　将增量送到当前 Agent 的监听器，核对增量合并结果与 Session 内的最终回答，区分正文和推理内容。
 - [ ] **3. 停止生成**　让用户主动取消当前生成，区分取消、超时和异常断流，处理已收到的内容与结束原因。
 - [ ] **4. 终端连续对话**　连续提问时实时显示回答，停止一次生成后可以继续对话，核对历史消息和 Token 用量。

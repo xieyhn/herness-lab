@@ -27,4 +27,8 @@ export interface GenerateTextResult {
 
 export type AdapterRequest = Omit<GenerateTextRequest, 'provider'>
 
-export type LlmAdapter = (request: AdapterRequest) => Promise<GenerateTextResult>
+export type TextStreamChunk
+  = | { type: 'text-delta', text: string }
+    | { type: 'finish', result: GenerateTextResult }
+
+export type LlmAdapter = (request: AdapterRequest) => AsyncIterable<TextStreamChunk>
