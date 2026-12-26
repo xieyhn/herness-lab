@@ -1,8 +1,12 @@
-import type { UserMessage } from '../message/user-message.ts'
+import type { ModelMessage } from '../message/types.ts'
 import type { ModelSelection } from '../session/types.ts'
 
-export interface GenerateTextRequest extends Pick<ModelSelection, 'provider' | 'model'> {
-  readonly messages: readonly UserMessage[]
+export interface ModelContext {
+  readonly systemPrompt: string
+  readonly messages: readonly ModelMessage[]
+}
+
+export interface GenerateTextRequest extends Pick<ModelSelection, 'provider' | 'model'>, ModelContext {
   readonly maxTokens: number
   readonly signal: AbortSignal
 }

@@ -19,6 +19,7 @@ function createClient() {
 function toDeepSeekRequest(request: AdapterRequest): Anthropic.MessageCreateParamsNonStreaming {
   return {
     model: request.model,
+    ...(request.systemPrompt && { system: request.systemPrompt }),
     max_tokens: request.maxTokens,
     stream: false,
     thinking: { type: 'disabled' },

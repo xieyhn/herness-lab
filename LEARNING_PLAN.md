@@ -4,7 +4,7 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第一阶段第 2 课已完成，模型调用会返回正文、结束原因和 Token 用量。下一课是第 3 课「上下文构建」，从当前 Session 的消息记录组装系统提示词、历史对话和本轮输入。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
+**当前进度**　第一阶段第 3 课已完成，模型上下文取自当前 Session 已记录的消息。下一课是第 4 课「消息驱动」，让 Agent 接收入队消息并按 Turn 和 Step 的顺序处理，观察何时领取、确认和归还输入。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
 
 **近期验收**　在同一个 Session 中连续交谈两轮。第一轮告诉模型一个临时项目代号，第二轮只问“刚才的代号是什么”。检查第二次实际发送的消息和 Session 日志，确认历史来自当前会话，用户消息没有重复，另一会话也不会混入这段历史。
 
@@ -19,8 +19,9 @@
 | 运行时 | 管理维护任务、作用域、事件分发和资源回收 | [运行时](./src/agent/runtime.ts)、[作用域](./src/agent/scope.ts)、[事件](./src/agent/events.ts)、[生命周期](./src/agent/lifecycle.ts) |
 | 模型调用 | 按 Provider 路由请求，通过 DeepSeek Messages API 获取非流式文本回答 | [请求类型](./src/llm/types.ts)、[LLM 服务](./src/plugins/llm.ts)、[Provider 注册](./src/plugins/llm-deepseek.ts)、[DeepSeek 适配器](./src/llm/deepseek.ts) |
 | 模型协议 | 保留截断的文本和用量，区分拒答、无效响应、请求失败与取消 | [结果与用量](./src/llm/types.ts)、[协议转换](./src/llm/deepseek.ts)、[调用错误](./src/llm/error.ts) |
+| 上下文构建 | 取最新的系统提示词，按顺序组装用户和助手消息，排除仍在 Inbox 排队的内容 | [消息类型](./src/message/types.ts)、[会话事件](./src/session/events.ts)、[上下文构建](./src/agent/model-context.ts) |
 
-当前通过 `web` Profile 加载插件，终端入口直接调用 `ctx.llm.generateText()`。这次请求还未经过 Inbox、Agent Loop 或 Session 日志。系统提示词只有配置前缀，内存存储只支持同一进程中的会话恢复。
+当前通过 `web` Profile 加载插件，终端入口创建 Agent，手动写入示例对话，再用 `buildModelContext()` 构建请求并调用 `ctx.llm.generateText()`。Inbox 中的消息仍需运行时主动领取。系统提示词使用配置前缀，内存存储只支持同一进程中的会话恢复。
 
 ### 从现有代码接着学
 
@@ -28,6 +29,7 @@
 2. 在 [工厂](./src/agent/factory.ts) 中沿 `startAgent → initializeAgent` 阅读。先取得会话写入权、重建历史，再建立运行时。Session 已可写时执行 `setup`，同步 `commit` 完成后才登记并通知 Agent 创建。
 3. 通过 [生命周期](./src/agent/lifecycle.ts) 理解正常关闭和启动失败如何共享清理顺序。对照 [Agent 类型](./src/agent/types.ts) 和 [会话事件表](./src/session/events.ts) 理解公开接口与事件数据的关系。
 4. [模型选择](./src/agent/model.ts) 决定 Agent 使用哪个 Provider 和模型。当前入口直接指定这两个值，[LLM 服务](./src/plugins/llm.ts) 按 Provider 找到[适配器](./src/llm/deepseek.ts)。从 `toDeepSeekRequest()` 看发送的字段，从 `toTextResult()` 和 `toTokenUsage()` 看响应如何转换为应用结果。
+5. 对照 [Inbox](./src/agent/inbox.ts) 和 [buildModelContext](./src/agent/model-context.ts)，观察 `agent/inbox/spliced` 与 `user/message` 的区别。用户输入写入 `user/message` 后，构建请求时只从会话读取一次。
 
 ## 一次请求的完整流程
 
@@ -46,7 +48,7 @@
 
 - [x] **1. 模型服务与 Provider**　对照官方 `dsh-llm` 的注册和路由流程，使用 `@anthropic-ai/sdk` 调用 DeepSeek Messages API。通过环境变量读取凭据，发出一次真实 DeepSeek 请求并拿到回答。
 - [x] **2. 模型协议**　用实际响应明确应用消息与 Provider 请求、响应的转换，分开处理文本、结束原因、用量和错误。
-- [ ] **3. 上下文构建**　将系统提示词、当前 Session 的对话历史和本轮输入组装成可检查的请求。区分队列事件与聊天消息，避免重复发送。
+- [x] **3. 上下文构建**　将系统提示词、当前 Session 的对话历史和本轮输入组装成可检查的请求。区分队列事件与聊天消息，避免重复发送。
 - [ ] **4. 消息驱动**　让运行时进入 `running`，消费 Inbox。用实际输入区分 `next-turn` 和 `next-step`，验证何时领取、确认和归还消息。
 - [ ] **5. 一轮完整执行**　串联 Turn、Step、真实请求和回答。记录用户消息、模型选择、必要的上下文及模型输出。验证成功、失败和再次输入。
 - [ ] **6. 多轮对话**　通过本页的项目代号示例验证上下文连续性，再开一个 Session 验证历史隔离。以实际请求内容为准，逐项检查消息来源和顺序。
