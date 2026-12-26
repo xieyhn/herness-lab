@@ -15,9 +15,10 @@ function describeFailure(error: unknown): SessionEventMap['request/failed']['fai
 }
 
 export async function generateStepReply(
-  { agent, signal, events }: TurnContext,
+  { agent, signal }: TurnContext,
   position: StepPosition,
   selection: ModelSelection,
+  onTextDelta: (text: string) => void,
 ) {
   const { session } = agent
   const history = await session.readEvents()
@@ -48,7 +49,7 @@ export async function generateStepReply(
       ...prepared.data.config,
       ...modelContext,
       signal: requestSignal,
-    }, text => events.assistantDelta(position, text))
+    }, onTextDelta)
 
     requestSignal.throwIfAborted()
 

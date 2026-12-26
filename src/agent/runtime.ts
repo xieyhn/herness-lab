@@ -17,8 +17,11 @@ interface RuntimeReaders {
 
 type AgentPhase
   = | { kind: 'idle' }
-    | { kind: 'maintenance', controller: AbortController, wakeRequested: boolean }
-    | { kind: 'running', controller: AbortController }
+    | {
+      kind: 'maintenance' | 'running'
+      controller: AbortController
+      wakeRequested: boolean
+    }
 
 export class AgentRuntime implements Agent {
   readonly model: AgentModel
@@ -116,6 +119,11 @@ export class AgentRuntime implements Agent {
     }
   }
 
+  stopGeneration() {
+    if (this.phase.kind === 'running')
+      this.phase.controller.abort()
+  }
+
   async shutdown() {
     this.closing = true
 
@@ -137,12 +145,18 @@ export class AgentRuntime implements Agent {
     const controller = new AbortController()
     const done = Promise.withResolvers<void>()
 
-    this.phase = { kind: 'running', controller }
+    const running = {
+      kind: 'running' as const,
+      controller,
+      wakeRequested: false,
+    }
+    this.phase = running
     this.activityDone = done.promise
 
     try {
       while (this.inbox.hasPending) {
         controller.signal.throwIfAborted()
+
         await runTurn({ agent: this, signal: controller.signal, events: this.events })
       }
     }
@@ -153,6 +167,9 @@ export class AgentRuntime implements Agent {
     finally {
       this.phase = { kind: 'idle' }
       done.resolve()
+
+      if (running.wakeRequested)
+        void this.driveInbox()
     }
   }
 
@@ -160,14 +177,22 @@ export class AgentRuntime implements Agent {
     if (this.closing)
       throw new Error(`Agent ${this.sessionId} 已关闭`)
 
-    this.inbox.append(target, createUserMessage(text))
+    const phase = this.phase
+    // 取消期间到达的唤醒消息留到下一轮处理。
+    const wakeAfterStop = wakeup
+      && phase.kind === 'running'
+      && phase.controller.signal.aborted
+
+    const resolvedTarget = wakeAfterStop ? 'next-turn' : target
+
+    this.inbox.append(resolvedTarget, createUserMessage(text))
 
     if (!wakeup)
       return
 
-    if (this.phase.kind === 'maintenance')
-      this.phase.wakeRequested = true
-    else if (this.phase.kind === 'idle')
+    if (phase.kind === 'idle')
       void this.driveInbox()
+    else if (phase.kind === 'maintenance' || wakeAfterStop)
+      phase.wakeRequested = true
   }
 }

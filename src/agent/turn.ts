@@ -22,6 +22,13 @@ async function runStep(
 
   signal.throwIfAborted()
 
+  let streamedText = ''
+
+  function publishDelta(text: string) {
+    streamedText += text
+    context.events.assistantDelta(position, text)
+  }
+
   session.append({ type: 'step/start', data: position })
 
   try {
@@ -38,12 +45,32 @@ async function runStep(
       session.append({ type: 'user/message', data: message })
     }
 
-    const result = await generateStepReply(context, position, selection)
+    const result = await generateStepReply(
+      context,
+      position,
+      selection,
+      publishDelta,
+    )
+
     signal.throwIfAborted()
 
     session.append({ type: 'assistant/message', data: result })
 
     return result.finishReason
+  }
+  catch (error) {
+    if (signal.aborted && streamedText.trim()) {
+      session.append({
+        type: 'assistant/message',
+        data: {
+          text: streamedText,
+          finishReason: 'aborted',
+          usage: null,
+        },
+      })
+    }
+
+    throw error
   }
   finally {
     session.append({ type: 'step/end', data: position })

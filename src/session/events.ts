@@ -11,6 +11,10 @@ export interface StepPosition extends TurnPosition {
   step: number
 }
 
+type AssistantMessage
+  = | GenerateTextResult
+    | { text: string, finishReason: 'aborted', usage: null }
+
 export interface SessionEventMap {
   'agent/inbox/spliced': InboxSplice
   'model/selection': ModelSelection
@@ -27,7 +31,7 @@ export interface SessionEventMap {
     requestSeq: number
     failure: Readonly<LlmFailure | { kind: 'timeout' | 'unknown' }>
   }
-  'assistant/message': GenerateTextResult
+  'assistant/message': AssistantMessage
 
   'step/end': StepPosition
 

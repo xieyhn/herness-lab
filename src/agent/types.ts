@@ -30,6 +30,7 @@ export interface Agent {
   readonly status: 'idle' | 'running'
 
   send: (text: string, options?: SendOptions) => void
+  stopGeneration: () => void
   getPersonaPrefix: () => string
   runMaintenance: <T>(task: MaintenanceTask<T>) => Promise<T>
   whenIdle: () => Promise<void>
