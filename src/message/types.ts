@@ -4,6 +4,6 @@ export interface TextBlock {
 }
 
 export interface ModelMessage {
-  readonly role: 'user' | 'assistant'
-  readonly content: readonly TextBlock[]
+  role: 'user' | 'assistant'
+  content: readonly TextBlock[]
 }

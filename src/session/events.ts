@@ -4,11 +4,11 @@ import type { UserMessage } from '../message/user-message.ts'
 import type { InboxSplice, ModelSelection } from './types.ts'
 
 export interface TurnPosition {
-  readonly turn: number
+  turn: number
 }
 
 export interface StepPosition extends TurnPosition {
-  readonly step: number
+  step: number
 }
 
 export interface SessionEventMap {
@@ -18,21 +18,21 @@ export interface SessionEventMap {
   'turn/start': TurnPosition
   'step/start': StepPosition
 
-  'system/message': { readonly content: string }
+  'system/message': { content: string }
   'user/message': UserMessage
   'request/prepared': StepPosition & {
-    readonly config: Pick<GenerateTextRequest, 'provider' | 'model' | 'maxTokens'>
+    config: Readonly<Pick<GenerateTextRequest, 'provider' | 'model' | 'maxTokens'>>
   }
   'request/failed': {
-    readonly requestSeq: number
-    readonly failure: LlmFailure | { readonly kind: 'timeout' | 'unknown' }
+    requestSeq: number
+    failure: Readonly<LlmFailure | { kind: 'timeout' | 'unknown' }>
   }
   'assistant/message': GenerateTextResult
 
   'step/end': StepPosition
 
   'turn/end': TurnPosition & {
-    readonly reason: 'completed' | 'max-tokens' | 'aborted' | 'error' | 'interrupted'
+    reason: 'completed' | 'max-tokens' | 'aborted' | 'error' | 'interrupted'
   }
 
   'session/end-seed': Record<string, never>
@@ -40,7 +40,7 @@ export interface SessionEventMap {
 
 // 按事件名生成联合类型，避免把一种事件的数据传给另一种事件。
 export type SessionEventInput = {
-  [K in keyof SessionEventMap]: { readonly type: K, readonly data: SessionEventMap[K] }
+  [K in keyof SessionEventMap]: { readonly type: K, readonly data: Readonly<SessionEventMap[K]> }
 }[keyof SessionEventMap]
 
 export type SessionEvent = SessionEventInput & {

@@ -11,8 +11,8 @@ import { AgentRuntime } from './runtime.ts'
 import { waitForStartupStep, watchAgentStartup } from './startup.ts'
 
 interface StartRequest extends AgentStartOptions {
-  readonly mode: SessionMode
-  readonly acquireData: () => Promise<SessionData>
+  mode: SessionMode
+  acquireData: () => Promise<SessionData>
 }
 
 type Startup = ReturnType<typeof watchAgentStartup>

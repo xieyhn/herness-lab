@@ -8,22 +8,22 @@ export type AgentStartSource = 'startup' | 'resume'
 export type Awaitable<T> = T | Promise<T>
 
 export interface AgentOptions extends Partial<Pick<ModelSelection, 'provider' | 'model'>> {
-  readonly maxTokens?: number
-  readonly reasoningEffort?: ModelSelection['reasoningEffort']
+  maxTokens?: number
+  reasoningEffort?: ModelSelection['reasoningEffort']
 }
 
 export type MaintenanceTask<T> = (signal: AbortSignal) => Promise<T>
 
 export interface SendOptions {
-  readonly target?: InboxTarget
-  readonly wakeup?: boolean
+  target?: InboxTarget
+  wakeup?: boolean
 }
 
 export interface Agent {
   readonly sessionId: string
   readonly session: Session
   readonly ctx: Context
-  readonly options: AgentOptions
+  readonly options: Readonly<AgentOptions>
   readonly model: AgentModel
   readonly inbox: AgentInbox
   readonly status: 'idle' | 'running'
@@ -50,19 +50,19 @@ export type AgentSetup = (
 ) => Awaitable<void | AgentSetupCommit>
 
 export interface AgentStartOptions {
-  readonly agentOptions?: AgentOptions
-  readonly setup?: AgentSetup
+  agentOptions?: AgentOptions
+  setup?: AgentSetup
   /** 只在启动期间生效，返回句柄后通过 dispose 关闭。 */
-  readonly signal?: AbortSignal
+  signal?: AbortSignal
 }
 
 export interface CreateAgentOptions extends AgentStartOptions {
-  readonly sessionId: string
-  readonly meta?: SessionHeaderMeta
+  sessionId: string
+  meta?: SessionHeaderMeta
 }
 
 export interface ResumeAgentOptions extends AgentStartOptions {
-  readonly resumeSessionId: string
+  resumeSessionId: string
 }
 
 export interface AgentFactory {

@@ -4,19 +4,19 @@ import type { SessionEvent } from './events.ts'
 export type SessionMode = 'create' | 'restore'
 
 export interface ModelSelection {
-  readonly provider: string
-  readonly model: string
-  readonly reasoningEffort?: string
+  provider: string
+  model: string
+  reasoningEffort?: string
 }
 
 export type InboxTarget = 'next-turn' | 'next-step'
 
 export interface InboxSplice {
-  readonly target: InboxTarget
-  readonly start: number
-  readonly removedCount?: number
-  readonly outcome?: 'canceled'
-  readonly inserted: readonly UserMessage[]
+  target: InboxTarget
+  start: number
+  removedCount?: number
+  outcome?: 'canceled'
+  inserted: readonly UserMessage[]
 }
 
 export interface SessionHeader {
