@@ -4,12 +4,13 @@
   "private": true,
   "packageManager": "pnpm@11.7.0",
   "scripts": {
-    "start": "node --import tsx/esm src/index.ts",
+    "start": "node --env-file=.env --import tsx/esm src/index.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "@deepseek-ai/cordis": "4.2.1",
     "@deepseek-ai/cordis-plugin-include": "1.2.1",
     "@deepseek-ai/cordis-plugin-loader": "1.2.1"

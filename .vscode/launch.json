@@ -9,6 +9,7 @@
       "runtimeArgs": ["--import", "tsx/esm"],
       "program": "${file}",
       "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env",
       "console": "integratedTerminal",
       "sourceMaps": true,
       "skipFiles": ["<node_internals>/**"]

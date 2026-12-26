@@ -17,5 +17,9 @@
     "json",
     "jsonc",
     "yaml"
+  ],
+  "cSpell.words": [
+    "cordis",
+    "deepseek"
   ]
 }

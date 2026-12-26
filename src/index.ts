@@ -1,65 +1,21 @@
-import type { Context } from '@deepseek-ai/cordis'
-import assert from 'node:assert/strict'
 import { bootProfile } from './bootstrap/boot.ts'
-
-async function verifyStartupCancellation(ctx: Context) {
-  const sessionId = 'startup'
-
-  const createRequest = new AbortController()
-  const setupStarted = Promise.withResolvers<void>()
-  const finishSetup = Promise.withResolvers<void>()
-
-  const pendingCreation = ctx.agents.create({
-    sessionId,
-    signal: createRequest.signal,
-
-    async setup() {
-      setupStarted.resolve()
-      await finishSetup.promise
-    },
-  })
-
-  await setupStarted.promise
-  createRequest.abort(new Error('取消启动'))
-
-  try {
-    await assert.rejects(pendingCreation, /取消启动/)
-    assert.equal(ctx.agents.get(sessionId), undefined)
-    assert.equal(ctx.sessions.get(sessionId), undefined)
-  }
-  finally {
-    finishSetup.resolve()
-  }
-
-  const resumeRequest = new AbortController()
-  let creationSignal: AbortSignal | undefined
-
-  ctx.on('agent/created', ({ signal }) => {
-    creationSignal = signal
-    return undefined
-  })
-
-  const handle = await ctx.agents.resume({
-    resumeSessionId: sessionId,
-    signal: resumeRequest.signal,
-  })
-
-  try {
-    resumeRequest.abort()
-    assert.equal(creationSignal?.aborted, false)
-    assert.equal(ctx.agents.get(sessionId), handle.agent)
-  }
-  finally {
-    await handle.dispose()
-  }
-}
+import { createUserMessage } from './message/user-message.ts'
 
 async function main() {
   const ctx = await bootProfile('web')
 
   try {
-    await verifyStartupCancellation(ctx)
-    console.log('Agent 启动取消验证通过')
+    const message = createUserMessage('用一句话解释 Agent 的工具调用。')
+
+    const answer = await ctx.llm.generateText({
+      provider: 'deepseek-official',
+      model: 'deepseek-flash',
+      messages: [message],
+      maxTokens: 256,
+      signal: AbortSignal.timeout(30_000),
+    })
+
+    console.log(answer)
   }
   finally {
     await ctx.fiber.dispose()
@@ -67,6 +23,8 @@ async function main() {
 }
 
 main().catch((error: unknown) => {
-  console.error(error)
+  console.error(error instanceof Error
+    ? error.message
+    : '模型调用失败')
   process.exitCode = 1
 })

@@ -9,8 +9,10 @@
       name: ./src/plugins/agent.ts
 
     - id: llm
-      name: '@deepseek-ai/dsh-llm'
-      disabled: true
+      name: ./src/plugins/llm.ts
+
+    - id: llm-deepseek
+      name: ./src/plugins/llm-deepseek.ts
 
     - id: system-prompt
       name: ./src/plugins/system-prompt.ts
