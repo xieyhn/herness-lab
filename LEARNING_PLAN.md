@@ -4,9 +4,9 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第四阶段第 1 课「动态系统提示词与项目环境信息」已完成。Agent 在每个 Step 组装系统提示词，内容变化时写入 Session，并能还原每次请求使用的提示词。下一课是第四阶段第 2 课「工具可见性与动态工具选择范围」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
+**当前进度**　第四阶段第 2 课「工具可见性与动态工具选择范围」已完成。Agent 在每个 Step 确定向模型声明的工具，执行前再次核对可见性和注册对象。下一课是第四阶段第 3 课「Token 统计与上下文预算管理」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
 
-**近期验收**　在同一会话里从普通对话切换到项目查询，核对每个 Step 的 `request/prepared.config.tools` 与发给模型的工具声明。只执行本步已声明且执行时仍然可用的原工具。切换范围后保留历史调用与结果，不影响其他 Agent。
+**近期验收**　请求前分别估算系统提示词、消息和本步工具声明占用的 Token，扣除预留输出和余量，记录剩余输入预算。观察工具结果进入下一步后消息占用的变化，核对响应中的实际输入用量。估算超出预算时在本地停止请求，能从 Session 找到原因。
 
 ## 已完成的基础
 
@@ -28,14 +28,15 @@
 | 停止生成 | 中止当前请求，保留非空正文和待处理消息，区分取消、超时和异常断流，取消期间的新输入可以唤醒下一轮 | [运行时](./src/agent/runtime.ts)、[轮次执行](./src/agent/turn.ts)、[模型请求](./src/agent/request.ts)、[助手消息](./src/session/events.ts) |
 | 终端连续对话 | 同一会话连续提问，停止后追问保留已显示的正文，历史无重复，按 Step 显示用量、按 Turn 显示结束原因 | [终端交互](./src/terminal/chat.ts)、[上下文构建](./src/agent/model-context.ts) |
 | 第一个只读工具 | 由同一份 Zod 定义生成参数说明并校验输入，读取项目指定的依赖分组，在读文件前拒绝无效分组和额外参数 | [依赖读取工具](./src/tools/read-dependencies.ts)、[项目依赖](./package.json) |
-| 工具注册与查找 | 列出工具描述并按名称执行，拒绝重名注册和未知工具，注册插件卸载时移除工具 | [工具类型](./src/tools/types.ts)、[ToolsService](./src/plugins/tools.ts)、[注册插件](./src/plugins/tool-read-dependencies.ts) |
+| 工具注册与查找 | 按名称注册工具，拒绝重名注册，通过当前 Step 的工具集合查找定义，插件卸载时移除工具 | [工具类型](./src/tools/types.ts)、[ToolsService](./src/plugins/tools.ts)、[注册插件](./src/plugins/tool-read-dependencies.ts) |
 | 模型选择工具 | 记录并发送本次工具描述，保留正文和工具调用的顺序、ID、名称和参数，截断时不保留待执行的调用 | [消息类型](./src/message/types.ts)、[模型配置](./src/llm/types.ts)、[模型请求](./src/agent/request.ts)、[DeepSeek 适配器](./src/llm/deepseek.ts) |
 | 工具执行与结果回传 | 只执行本次请求提供的工具，记录调用与结果，区分工具失败和模型请求失败，按 ID 关联结果并放在后续正文之前 | [工具执行](./src/agent/execute-tools.ts)、[轮次执行](./src/agent/turn.ts)、[会话事件](./src/session/events.ts)、[上下文构建](./src/agent/model-context.ts)、[协议转换](./src/llm/deepseek.ts) |
 | 多步执行 | 本地模拟模型响应并实际读取项目依赖。一次提问触发两个 Step，第二次请求携带工具结果，Session 只有一条用户消息。工具失败后可继续，停止后不再发起请求，最后一步答完记为 `completed`，仍需继续才记为 `step-limit` | [轮次执行](./src/agent/turn.ts)、[步数配置](./src/agent/factory.ts)、[终端输出](./src/terminal/chat.ts) |
 | 多个工具调用与并发调度 | 并发上限设为 1、2、3 时峰值均符合配置。独占调用与其他调用不重叠，完成顺序不影响结果顺序。部分失败时下一步仍收到全部结果。停止时等待已启动的调用结束，为其余调用补齐取消结果 | [工具声明](./src/tools/types.ts)、[工具注册](./src/plugins/tools.ts)、[并发配置](./src/agent/factory.ts)、[分组与执行](./src/agent/execute-tools.ts) |
 | 动态系统提示词与项目环境信息 | 本地模拟模型响应时，三次请求只写入两条系统提示词。用请求序号还原的内容与 SDK 请求体一致。工具执行后切换文件，下一步使用新路径。恢复会话后相同内容不会重复写入 | [系统提示词服务](./src/plugins/system-prompt.ts)、[Agent 配置](./src/agent/types.ts)、[轮次执行](./src/agent/turn.ts)、[上下文构建](./src/agent/model-context.ts) |
+| 工具可见性与动态工具选择范围 | 本地模拟模型响应，核对每步工具声明与 SDK 请求一致。隐藏时不发送工具字段，开放后可读取真实依赖。请求期间新增的工具到下一步才可用，撤销、卸载或同名替换会阻止尚未启动的调用。历史结果保留，不同 Agent 的过滤规则相互独立 | [工具集合](./src/tools/types.ts)、[工具服务](./src/plugins/tools.ts)、[请求准备](./src/agent/request.ts)、[工具执行](./src/agent/execute-tools.ts) |
 
-当前入口通过 `web` Profile 加载插件，模拟连续两次查看 `src/agent/types.ts`，再切换到 `src/tools/types.ts`。`pnpm start` 正常运行会发起三次真实模型请求并产生用量，每轮限一步。入口最后按请求序号打印还原的系统提示词。内存存储只支持同一进程中的会话恢复。
+当前入口通过 `web` Profile 加载插件，在同一个 Agent 中两次询问 TypeScript 版本声明。第一次不提供工具，第二次开放 `read_package_dependencies`，终端按 Step 显示可用工具和执行结果。`pnpm start` 会请求真实模型并产生用量，两轮合计最多四次请求。内存存储只支持同一进程中的会话恢复。
 
 ### 从现有代码接着学
 
@@ -50,12 +51,13 @@
 9. 从 [stopGeneration](./src/agent/runtime.ts) 跟到 [runStep](./src/agent/turn.ts) 的取消处理。已分发的非空正文写入 `assistant/message`，用量为 `null`。若新输入在旧请求结束前到达，`wakeRequested` 会让运行时在收尾后重新检查 Inbox。
 10. 在 [runTerminalChat](./src/terminal/chat.ts) 中，输入循环通过 `whenIdle()` 等待本轮结束，独立的 `SIGINT` 监听器可在等待期间停止生成。`bindOutput()` 只注册一次，实时增量负责正文，会话事件提供用量和结束原因。
 11. [注册插件](./src/plugins/tool-read-dependencies.ts) 使用 `ctx.baseUrl` 指定项目文件地址，调用 [createReadDependenciesTool](./src/tools/read-dependencies.ts) 创建工具。调用方只选择 `section`，工具先校验参数，再读取文件并返回所选分组。
-12. 在 [ToolsService](./src/plugins/tools.ts) 中，`register()` 保存工具描述和执行函数，`listSchemas()` 只返回描述，`execute()` 按工具名称找到本地函数。注册随 Cordis 插件卸载而释放。
+12. 在 [ToolsService](./src/plugins/tools.ts) 中，`register()` 保存工具描述、并发声明与执行函数。注册随 Cordis 插件卸载而释放。
 13. [模型请求](./src/agent/request.ts) 把工具描述写入 `request/prepared.config.tools` 并复用这份配置。[适配器](./src/llm/deepseek.ts) 把 `parameters` 转为 `input_schema`，将响应中的 `tool_use` 转为 `tool-call`。[轮次执行](./src/agent/turn.ts) 写入完整的 `assistant/message`。
 14. [runStep](./src/agent/turn.ts) 保存助手消息后调用 [executeToolCalls](./src/agent/execute-tools.ts)，每个调用对应一条 `tool/call` 和一条 `tool/result`。[buildModelContext](./src/agent/model-context.ts) 从助手消息取调用，从结果事件取返回值。[toDeepSeekMessages](./src/llm/deepseek.ts) 将多份结果和后续追问合并为一条 `user` 消息。
 15. [runTurn](./src/agent/turn.ts) 第一步领取 `next-turn`，后续步骤领取 `next-step`。工具调用或排队的补充输入都能触发下一步。先判断是否还需要继续，再检查 [maxStepsPerTurn](./src/agent/factory.ts)，避免最后一步正常答完却误报达到上限。
 16. [ToolsService](./src/plugins/tools.ts) 保存工具的 `parallelSafe` 声明。[groupToolCalls](./src/agent/execute-tools.ts) 将连续允许并发的调用放在同一组，其余调用各自独占一组。`executeToolCalls` 按组顺序执行，组内有空位就启动下一个调用，`nextResultIndex` 控制结果写入顺序。停止后仍会为跳过的调用记录 `tool/call` 和取消结果。
 17. [SystemPromptService.build](./src/plugins/system-prompt.ts) 从 YAML 读取角色指令，结合项目目录名、运行环境和当前 Agent 的 `getActiveFile()` 生成完整提示词。[runStep](./src/agent/turn.ts) 对照上一条 `system/message` 决定是否写入。[buildModelContext](./src/agent/model-context.ts) 只取请求序号之前的最新提示词，核对时查看 [DeepSeek 适配器](./src/llm/deepseek.ts) 的 `body.system`。
+18. [generateStepReply](./src/agent/request.ts) 将当前 Agent 的 `isToolVisible` 交给 [captureForStep](./src/plugins/tools.ts)。`stepTools.schemas` 随请求配置写入 Session，`stepTools.resolve()` 留在内存中，供[分组和实际执行](./src/agent/execute-tools.ts)时核对声明、当前可见性与注册对象。
 
 ## 一次请求的完整流程
 
@@ -102,9 +104,10 @@
 ## 第四阶段　上下文工程
 
 - [x] **1. 动态系统提示词与项目环境信息**　每步读取当前环境，按内容变化记录完整提示词，按请求序号还原历史。
-- [ ] **2. 工具可见性与动态工具选择范围**　按 Agent 和当前任务决定每步向模型声明的工具，在执行前核对工具仍然可用。
+- [x] **2. 工具可见性与动态工具选择范围**　按 Agent 和当前任务决定每步向模型声明的工具，在执行前核对工具仍然可用。
+- [ ] **3. Token 统计与上下文预算管理**　估算本步输入，预留输出与余量，超预算时停止发送，正常返回后核对实际用量。
 
-后续围绕 Token 预算、历史裁剪与压缩、长工具结果、记忆与请求重建展开。长对话和大文件结果都要能在预算内发出请求，并能追溯保留及省略了哪些信息。
+后续围绕历史裁剪与压缩、长工具结果、记忆与请求重建展开。长对话和大文件结果都要能在预算内发出请求，并能追溯保留及省略了哪些信息。
 
 ## 第五至第七阶段
 
