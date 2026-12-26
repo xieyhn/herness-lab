@@ -28,8 +28,6 @@ export class AgentRuntime implements Agent {
   readonly inbox: AgentInbox
   readonly scope: ReturnType<typeof createAgentScope>
 
-  private readonly personaPrefix: string
-
   private phase: AgentPhase = { kind: 'idle' }
 
   private activityDone = Promise.resolve()
@@ -44,8 +42,6 @@ export class AgentRuntime implements Agent {
     readonly options: AgentOptions,
     readers: RuntimeReaders,
   ) {
-    this.personaPrefix = loopCtx.personaPrefix
-
     this.scope = createAgentScope(loopCtx, this)
 
     this.model = new AgentModel(options, session, readers.modelSelection)
@@ -65,10 +61,6 @@ export class AgentRuntime implements Agent {
     return this.phase.kind === 'running'
       ? 'running'
       : 'idle'
-  }
-
-  getPersonaPrefix() {
-    return this.personaPrefix
   }
 
   runMaintenance<T>(task: MaintenanceTask<T>): Promise<T> {

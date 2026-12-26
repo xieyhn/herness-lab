@@ -16,9 +16,8 @@ async function runStep(
   if (!selection)
     throw new Error(`请先选择 Provider 和模型`)
 
-  const prompt = agent.getPersonaPrefix()
   const history = await session.readEvents()
-
+  const prompt = agent.ctx.systemPrompt.build(agent.options)
   const previousPrompt = history.findLast(event => event.type === 'system/message')
 
   signal.throwIfAborted()

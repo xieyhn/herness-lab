@@ -9,6 +9,8 @@ export type AgentStartSource = 'startup' | 'resume'
 export type Awaitable<T> = T | Promise<T>
 
 export interface AgentOptions extends Partial<Pick<ModelSelection, 'provider' | 'model'>> {
+  // 返回允许发给模型的项目相对路径
+  getActiveFile?: () => string | undefined
   maxTokens?: number
   maxStepsPerTurn: number
   maxParallelToolCalls: number
@@ -33,7 +35,6 @@ export interface Agent {
 
   send: (text: string, options?: SendOptions) => void
   stopGeneration: () => void
-  getPersonaPrefix: () => string
   runMaintenance: <T>(task: MaintenanceTask<T>) => Promise<T>
   whenIdle: () => Promise<void>
 }

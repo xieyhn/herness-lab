@@ -4,9 +4,9 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第三阶段「工具调用与 Agent Loop」已完成。Agent 可以在同一 Step 内调度多个工具，按模型请求顺序记录结果，并在下一步继续回答。下一课是第四阶段第 1 课「动态系统提示词与项目环境信息」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
+**当前进度**　第四阶段第 1 课「动态系统提示词与项目环境信息」已完成。Agent 在每个 Step 组装系统提示词，内容变化时写入 Session，并能还原每次请求使用的提示词。下一课是第四阶段第 2 课「工具可见性与动态工具选择范围」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
 
-**近期验收**　将当前项目和运行环境信息加入系统提示词。核对模型实际收到的内容与 Session 记录一致，信息没有变化时不重复写入，变化后下一次请求使用新内容。能从历史记录还原每次请求使用的系统提示词。
+**近期验收**　在同一会话里从普通对话切换到项目查询，核对每个 Step 的 `request/prepared.config.tools` 与发给模型的工具声明。只执行本步已声明且执行时仍然可用的原工具。切换范围后保留历史调用与结果，不影响其他 Agent。
 
 ## 已完成的基础
 
@@ -33,8 +33,9 @@
 | 工具执行与结果回传 | 只执行本次请求提供的工具，记录调用与结果，区分工具失败和模型请求失败，按 ID 关联结果并放在后续正文之前 | [工具执行](./src/agent/execute-tools.ts)、[轮次执行](./src/agent/turn.ts)、[会话事件](./src/session/events.ts)、[上下文构建](./src/agent/model-context.ts)、[协议转换](./src/llm/deepseek.ts) |
 | 多步执行 | 本地模拟模型响应并实际读取项目依赖。一次提问触发两个 Step，第二次请求携带工具结果，Session 只有一条用户消息。工具失败后可继续，停止后不再发起请求，最后一步答完记为 `completed`，仍需继续才记为 `step-limit` | [轮次执行](./src/agent/turn.ts)、[步数配置](./src/agent/factory.ts)、[终端输出](./src/terminal/chat.ts) |
 | 多个工具调用与并发调度 | 并发上限设为 1、2、3 时峰值均符合配置。独占调用与其他调用不重叠，完成顺序不影响结果顺序。部分失败时下一步仍收到全部结果。停止时等待已启动的调用结束，为其余调用补齐取消结果 | [工具声明](./src/tools/types.ts)、[工具注册](./src/plugins/tools.ts)、[并发配置](./src/agent/factory.ts)、[分组与执行](./src/agent/execute-tools.ts) |
+| 动态系统提示词与项目环境信息 | 本地模拟模型响应时，三次请求只写入两条系统提示词。用请求序号还原的内容与 SDK 请求体一致。工具执行后切换文件，下一步使用新路径。恢复会话后相同内容不会重复写入 | [系统提示词服务](./src/plugins/system-prompt.ts)、[Agent 配置](./src/agent/types.ts)、[轮次执行](./src/agent/turn.ts)、[上下文构建](./src/agent/model-context.ts) |
 
-当前入口通过 `web` Profile 加载插件，`pnpm start` 启动[终端连续对话](./src/terminal/chat.ts)。工具结果会自动带入下一步。每轮默认最多 4 步，当前入口设置为 3 步，每步最多同时执行 2 个工具调用。普通提问可能多次请求真实模型并产生用量，`/history` 只显示对话正文，`/exit` 退出。内存存储只支持同一进程中的会话恢复。
+当前入口通过 `web` Profile 加载插件，模拟连续两次查看 `src/agent/types.ts`，再切换到 `src/tools/types.ts`。`pnpm start` 正常运行会发起三次真实模型请求并产生用量，每轮限一步。入口最后按请求序号打印还原的系统提示词。内存存储只支持同一进程中的会话恢复。
 
 ### 从现有代码接着学
 
@@ -54,6 +55,7 @@
 14. [runStep](./src/agent/turn.ts) 保存助手消息后调用 [executeToolCalls](./src/agent/execute-tools.ts)，每个调用对应一条 `tool/call` 和一条 `tool/result`。[buildModelContext](./src/agent/model-context.ts) 从助手消息取调用，从结果事件取返回值。[toDeepSeekMessages](./src/llm/deepseek.ts) 将多份结果和后续追问合并为一条 `user` 消息。
 15. [runTurn](./src/agent/turn.ts) 第一步领取 `next-turn`，后续步骤领取 `next-step`。工具调用或排队的补充输入都能触发下一步。先判断是否还需要继续，再检查 [maxStepsPerTurn](./src/agent/factory.ts)，避免最后一步正常答完却误报达到上限。
 16. [ToolsService](./src/plugins/tools.ts) 保存工具的 `parallelSafe` 声明。[groupToolCalls](./src/agent/execute-tools.ts) 将连续允许并发的调用放在同一组，其余调用各自独占一组。`executeToolCalls` 按组顺序执行，组内有空位就启动下一个调用，`nextResultIndex` 控制结果写入顺序。停止后仍会为跳过的调用记录 `tool/call` 和取消结果。
+17. [SystemPromptService.build](./src/plugins/system-prompt.ts) 从 YAML 读取角色指令，结合项目目录名、运行环境和当前 Agent 的 `getActiveFile()` 生成完整提示词。[runStep](./src/agent/turn.ts) 对照上一条 `system/message` 决定是否写入。[buildModelContext](./src/agent/model-context.ts) 只取请求序号之前的最新提示词，核对时查看 [DeepSeek 适配器](./src/llm/deepseek.ts) 的 `body.system`。
 
 ## 一次请求的完整流程
 
@@ -97,11 +99,17 @@
 - [x] **5. 多步执行**　让工具结果驱动同一 Turn 的下一个 Step，模型读取结果后回答，支持停止生成和步数限制。
 - [x] **6. 多个工具调用与并发调度**　处理同一 Step 中的多个调用，按工具特性选择并发或独占执行，核对结果顺序、失败记录和后续对话。
 
-## 第四至第七阶段
+## 第四阶段　上下文工程
+
+- [x] **1. 动态系统提示词与项目环境信息**　每步读取当前环境，按内容变化记录完整提示词，按请求序号还原历史。
+- [ ] **2. 工具可见性与动态工具选择范围**　按 Agent 和当前任务决定每步向模型声明的工具，在执行前核对工具仍然可用。
+
+后续围绕 Token 预算、历史裁剪与压缩、长工具结果、记忆与请求重建展开。长对话和大文件结果都要能在预算内发出请求，并能追溯保留及省略了哪些信息。
+
+## 第五至第七阶段
 
 | 阶段 | 主要学习内容 | 验收场景 |
 | --- | --- | --- |
-| 4. 上下文工程 | 动态提示词、项目与环境信息、工具可见性、Token 预算、历史裁剪与压缩、长工具结果、记忆与请求重建 | 长对话和大文件结果都能在预算内发出请求，可以追溯保留及省略了哪些信息。 |
 | 5. 持久化与会话服务 | 复用 `SessionDataService` 接入 SQLite，学习 SessionController、会话列表、标题、恢复、模型与 Preset 切换、分支和中断修复 | 退出进程后重新启动，恢复指定会话继续交谈。分支与原会话互不覆盖。 |
 | 6. 工程化与运行分析 | 超时、重试、限流、并发、模型降级、成本、Trace、提示词版本、密钥管理 | 沿一次真实请求定位失败步骤和成本。理解如何避免重试或重复提交带来的重复副作用。 |
 | 7. API 与 Web | 会话 API、实时通信、取消、工具展示、历史与多会话切换、部署 | Web 与终端复用同一个应用服务。用户可以新建会话、发送消息、查看工具执行、停止生成并恢复历史。 |
