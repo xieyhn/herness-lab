@@ -1,7 +1,7 @@
 import type { UserMessage } from '../message/user-message.ts'
 import type { SessionEventMap, StepPosition } from '../session/events.ts'
 import type { Agent } from './types.ts'
-import { buildModelContext } from './model-context.ts'
+import { generateStepReply } from './request.ts'
 
 async function runStep(
   agent: Agent,
@@ -38,15 +38,8 @@ async function runStep(
       session.append({ type: 'user/message', data: message })
     }
 
-    const context = buildModelContext(await session.readEvents())
-    const timeout = AbortSignal.timeout(30_000)
-    const result = await agent.ctx.llm.generateText({
-      ...context,
-      provider: selection.provider,
-      model: selection.model,
-      maxTokens: agent.options.maxTokens ?? 256,
-      signal: AbortSignal.any([signal, timeout]),
-    })
+    const result = await generateStepReply(agent, position, selection, signal)
+    signal.throwIfAborted()
 
     session.append({ type: 'assistant/message', data: result })
 

@@ -4,11 +4,15 @@ import type { SessionEvent } from '../session/events.ts'
 
 export function buildModelContext(
   events: readonly SessionEvent[],
+  beforeSeq = Number.POSITIVE_INFINITY,
 ): ModelContext {
   let systemPrompt = ''
   const messages: ModelMessage[] = []
 
   for (const event of events) {
+    if (event.seq >= beforeSeq)
+      break
+
     switch (event.type) {
       case 'system/message':
         systemPrompt = event.data.content

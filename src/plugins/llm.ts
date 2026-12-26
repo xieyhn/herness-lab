@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { GenerateTextRequest, LlmAdapter } from '../llm/types.ts'
 import { Service } from '@deepseek-ai/cordis'
+import { LlmError } from '../llm/error.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -32,7 +33,7 @@ export default class LlmService extends Service {
     const adapter = this.adapters.get(provider)
 
     if (!adapter)
-      throw new Error(`未注册的 Provider ${provider}`)
+      throw new LlmError(`未注册的 Provider ${provider}`, { kind: 'provider-not-registered' })
 
     request.signal.throwIfAborted()
 

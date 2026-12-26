@@ -1,7 +1,8 @@
 import type { TokenUsage } from './types.ts'
 
-type LlmFailure
-  = | { kind: 'request', status: number | undefined }
+export type LlmFailure
+  = | { kind: 'provider-not-registered' }
+    | { kind: 'request', status: number | undefined }
     | { kind: 'refusal' | 'invalid-response', usage: TokenUsage }
 
 export class LlmError extends Error {

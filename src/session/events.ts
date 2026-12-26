@@ -1,4 +1,5 @@
-import type { GenerateTextResult } from '../llm/types.ts'
+import type { LlmFailure } from '../llm/error.ts'
+import type { GenerateTextRequest, GenerateTextResult } from '../llm/types.ts'
 import type { UserMessage } from '../message/user-message.ts'
 import type { InboxSplice, ModelSelection } from './types.ts'
 
@@ -19,6 +20,13 @@ export interface SessionEventMap {
 
   'system/message': { readonly content: string }
   'user/message': UserMessage
+  'request/prepared': StepPosition & {
+    readonly config: Pick<GenerateTextRequest, 'provider' | 'model' | 'maxTokens'>
+  }
+  'request/failed': {
+    readonly requestSeq: number
+    readonly failure: LlmFailure | { readonly kind: 'timeout' | 'unknown' }
+  }
   'assistant/message': GenerateTextResult
 
   'step/end': StepPosition
