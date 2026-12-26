@@ -1,4 +1,5 @@
-import type { AdapterRequest, GenerateTextResult, LlmAdapter, TokenUsage } from './types.ts'
+import type { AssistantBlock, ToolResultBlock } from '../message/types.ts'
+import type { AdapterRequest, LlmAdapter, LlmResult, TokenUsage } from './types.ts'
 import Anthropic from '@anthropic-ai/sdk'
 import { LlmError } from './error.ts'
 
@@ -16,16 +17,65 @@ function createClient() {
   })
 }
 
+function toDeepSeekBlock(block: AssistantBlock | ToolResultBlock): Anthropic.ContentBlockParam {
+  switch (block.type) {
+    case 'text':
+      return block
+
+    case 'tool-call':
+      return {
+        type: 'tool_use',
+        id: block.id,
+        name: block.name,
+        input: block.input,
+      }
+
+    case 'tool-result':
+      return {
+        type: 'tool_result',
+        tool_use_id: block.toolCallId,
+        is_error: !block.outcome.ok,
+        content: JSON.stringify(block.outcome),
+      }
+  }
+}
+
+function toDeepSeekMessages(history: AdapterRequest['messages']) {
+  const messages: Anthropic.MessageParam[] = []
+
+  for (const message of history) {
+    const role = message.role === 'tool'
+      ? 'user'
+      : message.role
+
+    const content = message.content.map(toDeepSeekBlock)
+    const previous = messages.at(-1)
+
+    if (previous?.role === role && Array.isArray(previous.content))
+      previous.content.push(...content)
+    else
+      messages.push({ role, content })
+  }
+
+  return messages
+}
+
 function toDeepSeekRequest(request: AdapterRequest): Anthropic.MessageStreamParams {
+  const tools = request.tools.map(({ name, description, parameters }): Anthropic.Tool => {
+    return {
+      name,
+      description,
+      input_schema: { ...parameters, type: 'object' },
+    }
+  })
+
   return {
     model: request.model,
+    ...(tools.length > 0 && { tools }),
     ...(request.systemPrompt && { system: request.systemPrompt }),
     max_tokens: request.maxTokens,
     thinking: { type: 'disabled' },
-    messages: request.messages.map(({ role, content }) => ({
-      role,
-      content: [...content],
-    })),
+    messages: toDeepSeekMessages(request.messages),
   }
 }
 
@@ -44,37 +94,58 @@ function toTokenUsage(usage: Anthropic.Usage): TokenUsage {
   }
 }
 
-function toTextResult(response: Anthropic.Message): GenerateTextResult {
+function toLlmResult(response: Anthropic.Message): LlmResult {
   const usage = toTokenUsage(response.usage)
+  const content: LlmResult['content'] = []
 
-  const text = response.content
-    .filter(block => block.type === 'text')
-    .map(block => block.text)
-    .join('')
+  for (const block of response.content) {
+    if (block.type === 'text') {
+      content.push({ type: 'text', text: block.text })
+    }
+    else if (block.type === 'tool_use' && response.stop_reason !== 'max_tokens') {
+      const { id, name, input } = block
+
+      if (!id || !name)
+        throw new LlmError('工具调用缺少 ID 或名称', { kind: 'invalid-response', usage })
+
+      content.push({
+        type: 'tool-call',
+        id,
+        name,
+        input,
+      })
+    }
+  }
+
+  const calls = content.filter(block => block.type === 'tool-call')
+  const hasCalls = calls.length > 0
+
+  if (new Set(calls.map(call => call.id)).size !== calls.length)
+    throw new LlmError('本次回答中的工具调用 ID 重复', { kind: 'invalid-response', usage })
 
   switch (response.stop_reason) {
+    case 'tool_use': {
+      if (!hasCalls)
+        throw new LlmError('模型未返回工具调用', { kind: 'invalid-response', usage })
+
+      return { content, finishReason: 'tool-calls', usage }
+    }
+
     case 'end_turn':
     case 'stop_sequence': {
-      if (!text.trim())
-        throw new LlmError('DeepSeek 没有返回文本', { kind: 'invalid-response', usage })
+      if (hasCalls || !content.some(block => block.type === 'text' && block.text.trim()))
+        throw new LlmError('模型返回的正文或结束原因无效', { kind: 'invalid-response', usage })
 
-      return {
-        text,
-        finishReason: 'stop',
-        usage,
-      }
+      return { content, finishReason: 'stop', usage }
     }
     case 'max_tokens': {
-      return {
-        text,
-        finishReason: 'max-tokens',
-        usage,
-      }
+      return { content, finishReason: 'max-tokens', usage }
     }
     case 'refusal':
       throw new LlmError('DeepSeek 拒绝了本次请求', { kind: 'refusal', usage })
+
     default:
-      throw new LlmError(`文本请求不支持此结束原因 ${response.stop_reason}`, {
+      throw new LlmError(`不支持的结束原因 ${response.stop_reason}`, {
         kind: 'invalid-response',
         usage,
       })
@@ -113,7 +184,8 @@ export function createDeepSeekAdapter(): LlmAdapter {
       const response = await stream.finalMessage()
       signal.throwIfAborted()
 
-      const result = toTextResult(response)
+      const result = toLlmResult(response)
+
       yield { type: 'finish', result }
     }
     catch (error) {

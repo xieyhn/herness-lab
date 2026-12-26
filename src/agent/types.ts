@@ -10,6 +10,7 @@ export type Awaitable<T> = T | Promise<T>
 
 export interface AgentOptions extends Partial<Pick<ModelSelection, 'provider' | 'model'>> {
   maxTokens?: number
+  maxStepsPerTurn: number
   reasoningEffort?: ModelSelection['reasoningEffort']
 }
 
@@ -58,7 +59,7 @@ export type AgentSetup = (
 ) => Awaitable<void | AgentSetupCommit>
 
 export interface AgentStartOptions {
-  agentOptions?: AgentOptions
+  agentOptions?: Partial<AgentOptions>
   setup?: AgentSetup
   /** 只在启动期间生效，返回句柄后通过 dispose 关闭。 */
   signal?: AbortSignal

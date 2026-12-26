@@ -36,6 +36,7 @@ export async function generateStepReply(
         provider: selection.provider,
         model: selection.model,
         maxTokens,
+        tools: agent.ctx.tools.listSchemas(),
       },
     },
   })
@@ -45,7 +46,7 @@ export async function generateStepReply(
   const requestSignal = AbortSignal.any([signal, timeout])
 
   try {
-    const result = await agent.ctx.llm.generateText({
+    const result = await agent.ctx.llm.generate({
       ...prepared.data.config,
       ...modelContext,
       signal: requestSignal,
@@ -53,7 +54,10 @@ export async function generateStepReply(
 
     requestSignal.throwIfAborted()
 
-    return result
+    return {
+      result,
+      tools: prepared.data.config.tools,
+    }
   }
   catch (error) {
     if (!signal.aborted) {

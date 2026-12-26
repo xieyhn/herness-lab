@@ -7,6 +7,7 @@ export const inject = [
   'sessionData',
   'personaPrefix',
   'llm',
+  'tools',
 ]
 
 export function apply(loopCtx: Context) {

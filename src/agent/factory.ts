@@ -10,6 +10,8 @@ import { advanceModelSelection } from './model.ts'
 import { AgentRuntime } from './runtime.ts'
 import { waitForStartupStep, watchAgentStartup } from './startup.ts'
 
+const DEFAULT_MAX_STEPS_PER_TURN = 4
+
 interface StartRequest extends AgentStartOptions {
   mode: SessionMode
   acquireData: () => Promise<SessionData>
@@ -49,7 +51,15 @@ export function createAgentFactory(loopCtx: Context) {
     request: StartRequest,
     startup: Startup,
   ): Promise<AgentHandle> {
-    const agentOptions = { ...request.agentOptions }
+    const agentOptions: AgentOptions = {
+      maxStepsPerTurn: DEFAULT_MAX_STEPS_PER_TURN,
+      ...request.agentOptions,
+    }
+    const { maxStepsPerTurn } = agentOptions
+
+    if (!Number.isSafeInteger(maxStepsPerTurn) || maxStepsPerTurn < 1)
+      throw new RangeError('maxStepsPerTurn 必须是正安全整数')
+
     const data = await waitForStartupStep(startup.signal, request.acquireData, releaseLateData)
     const lifecycle = new AgentLifecycle(loopCtx, data, active)
 

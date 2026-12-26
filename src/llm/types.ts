@@ -1,13 +1,18 @@
-import type { ModelMessage } from '../message/types.ts'
+import type { AssistantBlock, ModelMessage } from '../message/types.ts'
 import type { ModelSelection } from '../session/types.ts'
+import type { ToolSchema } from '../tools/types.ts'
 
 export interface ModelContext {
   systemPrompt: string
   messages: readonly ModelMessage[]
 }
 
-export interface GenerateTextRequest extends Pick<ModelSelection, 'provider' | 'model'>, ModelContext {
+export interface LlmConfig extends Pick<ModelSelection, 'provider' | 'model'> {
   maxTokens: number
+  tools: ToolSchema[]
+}
+
+export interface LlmRequest extends LlmConfig, ModelContext {
   signal: AbortSignal
 }
 
@@ -19,16 +24,16 @@ export type TokenUsage = Readonly<{
   totalTokens: number
 }>
 
-export interface GenerateTextResult {
-  text: string
-  finishReason: 'stop' | 'max-tokens'
+export interface LlmResult {
+  content: AssistantBlock[]
+  finishReason: 'stop' | 'max-tokens' | 'tool-calls'
   usage: TokenUsage
 }
 
-export type AdapterRequest = Omit<GenerateTextRequest, 'provider'>
+export type AdapterRequest = Omit<LlmRequest, 'provider'>
 
-export type TextStreamChunk
+export type LlmStreamChunk
   = | { type: 'text-delta', text: string }
-    | { type: 'finish', result: GenerateTextResult }
+    | { type: 'finish', result: LlmResult }
 
-export type LlmAdapter = (request: AdapterRequest) => AsyncIterable<TextStreamChunk>
+export type LlmAdapter = (request: AdapterRequest) => AsyncIterable<LlmStreamChunk>

@@ -6,11 +6,12 @@ async function main() {
 
   try {
     const { agent } = await ctx.agents.create({
-      sessionId: 'terminal-chat',
+      sessionId: 'agent-loop',
       agentOptions: {
         provider: 'deepseek-official',
         model: 'deepseek-flash',
         maxTokens: 1024,
+        maxStepsPerTurn: 3,
       },
     })
 

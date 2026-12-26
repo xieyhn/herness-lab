@@ -1,5 +1,6 @@
 import type { LlmFailure } from '../llm/error.ts'
-import type { GenerateTextRequest, GenerateTextResult } from '../llm/types.ts'
+import type { LlmConfig, LlmResult } from '../llm/types.ts'
+import type { TextBlock, ToolCallBlock, ToolResultBlock } from '../message/types.ts'
 import type { UserMessage } from '../message/user-message.ts'
 import type { InboxSplice, ModelSelection } from './types.ts'
 
@@ -12,31 +13,32 @@ export interface StepPosition extends TurnPosition {
 }
 
 type AssistantMessage
-  = | GenerateTextResult
-    | { text: string, finishReason: 'aborted', usage: null }
+  = | LlmResult
+    | { content: TextBlock[], finishReason: 'aborted', usage: null }
 
 export interface SessionEventMap {
   'agent/inbox/spliced': InboxSplice
   'model/selection': ModelSelection
 
-  'turn/start': TurnPosition
+  'turn/start': TurnPosition & { maxStepsPerTurn: number }
   'step/start': StepPosition
 
   'system/message': { content: string }
   'user/message': UserMessage
-  'request/prepared': StepPosition & {
-    config: Readonly<Pick<GenerateTextRequest, 'provider' | 'model' | 'maxTokens'>>
-  }
+  'request/prepared': StepPosition & { config: LlmConfig }
   'request/failed': {
     requestSeq: number
     failure: Readonly<LlmFailure | { kind: 'timeout' | 'unknown' }>
   }
   'assistant/message': AssistantMessage
 
+  'tool/call': StepPosition & { call: ToolCallBlock }
+  'tool/result': StepPosition & { result: ToolResultBlock }
+
   'step/end': StepPosition
 
   'turn/end': TurnPosition & {
-    reason: 'completed' | 'max-tokens' | 'aborted' | 'error' | 'interrupted'
+    reason: 'completed' | 'step-limit' | 'max-tokens' | 'aborted' | 'error' | 'interrupted'
   }
 
   'session/end-seed': Record<string, never>

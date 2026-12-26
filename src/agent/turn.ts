@@ -1,6 +1,7 @@
 import type { UserMessage } from '../message/user-message.ts'
 import type { SessionEventMap, StepPosition } from '../session/events.ts'
 import type { TurnContext } from './types.ts'
+import { executeToolCalls } from './execute-tools.ts'
 import { generateStepReply } from './request.ts'
 
 async function runStep(
@@ -23,6 +24,7 @@ async function runStep(
   signal.throwIfAborted()
 
   let streamedText = ''
+  let assistantRecorded = false
 
   function publishDelta(text: string) {
     streamedText += text
@@ -45,7 +47,7 @@ async function runStep(
       session.append({ type: 'user/message', data: message })
     }
 
-    const result = await generateStepReply(
+    const { result, tools } = await generateStepReply(
       context,
       position,
       selection,
@@ -56,14 +58,24 @@ async function runStep(
 
     session.append({ type: 'assistant/message', data: result })
 
+    assistantRecorded = true
+
+    if (result.finishReason === 'tool-calls') {
+      const calls = result.content.filter(block => block.type === 'tool-call')
+
+      await executeToolCalls(context, position, calls, tools)
+    }
+
     return result.finishReason
   }
   catch (error) {
-    if (signal.aborted && streamedText.trim()) {
+    if (!assistantRecorded && signal.aborted && streamedText.trim()) {
       session.append({
         type: 'assistant/message',
         data: {
-          text: streamedText,
+          content: [
+            { type: 'text', text: streamedText },
+          ],
           finishReason: 'aborted',
           usage: null,
         },
@@ -80,6 +92,7 @@ async function runStep(
 export async function runTurn(context: TurnContext) {
   const { agent, signal } = context
   const { session, inbox } = agent
+  const { maxStepsPerTurn } = agent.options
   const turn = agent.ctx.agents.turnBoundaryOf(session).lastTurn + 1
 
   let reason: SessionEventMap['turn/end']['reason'] = 'completed'
@@ -87,32 +100,39 @@ export async function runTurn(context: TurnContext) {
 
   session.append({
     type: 'turn/start',
-    data: { turn },
+    data: { turn, maxStepsPerTurn },
   })
 
   try {
-    do {
+    while (true) {
       signal.throwIfAborted()
 
-      const target = step === 0
-        ? 'next-turn'
-        : 'next-step'
-
+      const isFirstStep = step === 0
+      const target = isFirstStep ? 'next-turn' : 'next-step'
       const messages = inbox.claim(target, turn)
 
-      if (!messages.length)
+      if (isFirstStep && !messages.length)
         break
 
       step += 1
 
-      const finish = await runStep(context, { turn, step }, messages)
-
-      if (finish === 'max-tokens')
-        reason = 'max-tokens'
+      const finishReason = await runStep(context, { turn, step }, messages)
 
       signal.throwIfAborted()
+
+      if (finishReason === 'max-tokens')
+        reason = 'max-tokens'
+
+      const needsNextStep = finishReason === 'tool-calls' || inbox.nextStep.length > 0
+
+      if (!needsNextStep)
+        break
+
+      if (step >= maxStepsPerTurn) {
+        reason = 'step-limit'
+        break
+      }
     }
-    while (inbox.nextStep.length > 0)
   }
   catch (error) {
     reason = signal.aborted ? 'aborted' : 'error'

@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { GenerateTextRequest, LlmAdapter } from '../llm/types.ts'
+import type { LlmAdapter, LlmRequest } from '../llm/types.ts'
 import { Service } from '@deepseek-ai/cordis'
 import { LlmError } from '../llm/error.ts'
 
@@ -29,7 +29,7 @@ export default class LlmService extends Service {
     }, `llm.registerAdapter(${provider})`)
   }
 
-  streamText({ provider, ...request }: GenerateTextRequest) {
+  stream({ provider, ...request }: LlmRequest) {
     const adapter = this.adapters.get(provider)
 
     if (!adapter)
@@ -40,8 +40,8 @@ export default class LlmService extends Service {
     return adapter(request)
   }
 
-  async generateText(request: GenerateTextRequest, onTextDelta?: (text: string) => void) {
-    for await (const chunk of this.streamText(request)) {
+  async generate(request: LlmRequest, onTextDelta?: (text: string) => void) {
+    for await (const chunk of this.stream(request)) {
       if (chunk.type === 'text-delta')
         onTextDelta?.(chunk.text)
       else if (chunk.type === 'finish')

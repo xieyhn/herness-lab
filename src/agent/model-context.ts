@@ -21,19 +21,19 @@ export function buildModelContext(
         messages.push({ role: 'user', content: event.data.content })
         break
       case 'assistant/message': {
-        const text = event.data.text
+        const { content } = event.data
 
-        if (text.trim()) {
-          messages.push({
-            role: 'assistant',
-            content: [
-              { type: 'text', text },
-            ],
-          })
-        }
+        if (content.some(block => block.type === 'tool-call' || block.text.trim()))
+          messages.push({ role: 'assistant', content })
 
         break
       }
+      case 'tool/result':
+        messages.push({
+          role: 'tool',
+          content: [event.data.result],
+        })
+        break
     }
   }
 

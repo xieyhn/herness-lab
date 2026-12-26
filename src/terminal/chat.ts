@@ -1,23 +1,36 @@
 import type { Agent } from '../agent/types.ts'
+import type { AssistantBlock } from '../message/types.ts'
 import { createInterface } from 'node:readline'
-import { buildModelContext } from '../agent/model-context.ts'
 
 const { stdin, stdout, stderr } = process
 
 async function showHistory(agent: Agent) {
   const history = await agent.session.readEvents()
-  const { messages } = buildModelContext(history)
+  let hasText = false
 
-  if (!messages.length)
-    stdout.write(`还没有对话。\n`)
+  for (const event of history) {
+    if (event.type !== 'user/message' && event.type !== 'assistant/message')
+      continue
 
-  for (const message of messages) {
-    const role = message.role === 'user'
+    const blocks: readonly AssistantBlock[] = event.data.content
+    const text = blocks
+      .filter(block => block.type === 'text')
+      .map(block => block.text)
+      .join('')
+
+    if (!text.trim())
+      continue
+
+    const role = event.type === 'user/message'
       ? '你'
       : '助手'
-    const text = message.content.map(block => block.text).join('')
+
     stdout.write(`${role} -> ${text}\n`)
+    hasText = true
   }
+
+  if (!hasText)
+    stdout.write('还没有对话。\n')
 }
 
 function bindOutput(agent: Agent) {
@@ -37,14 +50,29 @@ function bindOutput(agent: Agent) {
 
   agent.ctx.on('session/event', (_, event) => {
     switch (event.type) {
+      case 'turn/start':
+        stdout.write(`[第 ${event.data.turn} 轮 · 最多 ${event.data.maxStepsPerTurn} 步]\n`)
+        break
+
       case 'step/start':
         stepTokens = undefined
-        stdout.write('助手 > ')
+        stdout.write(`[第 ${event.data.step} 步] 助手 > `)
         break
 
       case 'assistant/message':
         stepTokens = event.data.usage?.totalTokens
         break
+
+      case 'tool/call':
+        stdout.write(`\n[调用 ${event.data.call.name} · ${event.data.call.id}]\n`)
+        break
+
+      case 'tool/result': {
+        const { toolCallId, outcome } = event.data.result
+
+        stdout.write(`[结果 ${toolCallId} · ${outcome.ok ? '成功' : outcome.error}]\n`)
+        break
+      }
 
       case 'request/failed': {
         const { failure } = event.data

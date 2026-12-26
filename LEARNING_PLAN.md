@@ -4,9 +4,9 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第二阶段已完成。同一个 Agent 可以在终端连续对话、停止生成、查看历史和每步用量。下一课是第三阶段第 1 课「第一个只读工具」，从当前项目的 `package.json` 读取依赖。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
+**当前进度**　第三阶段第 5 课「多步执行」已完成。一次提问就能触发工具调用，模型在同一 Turn 的下一步读取结果并继续回答。下一课是第三阶段第 6 课「多个工具调用」，在一个 Step 内安排多个工具的执行顺序和并发数量。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
 
-**近期验收**　从入口查看工具名称、说明和参数的 JSON Schema，分别读取 `dependencies` 和 `devDependencies`，与项目文件核对。路径由应用指定，工具应在读取文件前拒绝不支持的分组和额外参数。本课直接调用本地工具，无需请求模型。
+**近期验收**　让模型在同一次回答中分别请求读取运行依赖和开发依赖。连续且明确允许并发的调用可以在上限内同时执行，其他调用单独执行。结果按模型请求顺序写入 Session，逐一匹配调用 ID。部分失败时下一步仍能收到所有结果。停止后等待已启动的调用结束，为未执行的调用补齐取消结果，不再请求模型。
 
 ## 已完成的基础
 
@@ -27,8 +27,13 @@
 | Agent 实时输出 | 按 Agent、Turn 和 Step 分发正文增量，隔离不同会话，最终文本和用量随助手回答写入一次 | [事件通知](./src/agent/events.ts)、[轮次上下文](./src/agent/types.ts)、[模型请求](./src/agent/request.ts)、[轮次执行](./src/agent/turn.ts) |
 | 停止生成 | 中止当前请求，保留非空正文和待处理消息，区分取消、超时和异常断流，取消期间的新输入可以唤醒下一轮 | [运行时](./src/agent/runtime.ts)、[轮次执行](./src/agent/turn.ts)、[模型请求](./src/agent/request.ts)、[助手消息](./src/session/events.ts) |
 | 终端连续对话 | 同一会话连续提问，停止后追问保留已显示的正文，历史无重复，按 Step 显示用量、按 Turn 显示结束原因 | [终端交互](./src/terminal/chat.ts)、[上下文构建](./src/agent/model-context.ts) |
+| 第一个只读工具 | 由同一份 Zod 定义生成参数说明并校验输入，读取项目指定的依赖分组，在读文件前拒绝无效分组和额外参数 | [依赖读取工具](./src/tools/read-dependencies.ts)、[项目依赖](./package.json) |
+| 工具注册与查找 | 列出工具描述并按名称执行，拒绝重名注册和未知工具，注册插件卸载时移除工具 | [工具类型](./src/tools/types.ts)、[ToolsService](./src/plugins/tools.ts)、[注册插件](./src/plugins/tool-read-dependencies.ts) |
+| 模型选择工具 | 记录并发送本次工具描述，保留正文和工具调用的顺序、ID、名称和参数，截断时不保留待执行的调用 | [消息类型](./src/message/types.ts)、[模型配置](./src/llm/types.ts)、[模型请求](./src/agent/request.ts)、[DeepSeek 适配器](./src/llm/deepseek.ts) |
+| 工具执行与结果回传 | 按本次请求提供的工具名称串行执行，记录调用与结果，区分工具失败和模型请求失败，按 ID 关联结果并放在后续正文之前 | [工具执行](./src/agent/execute-tools.ts)、[轮次执行](./src/agent/turn.ts)、[会话事件](./src/session/events.ts)、[上下文构建](./src/agent/model-context.ts)、[协议转换](./src/llm/deepseek.ts) |
+| 多步执行 | 本地模拟模型响应并实际读取项目依赖。一次提问触发两个 Step，第二次请求携带工具结果，Session 只有一条用户消息。工具失败后可继续，停止后不再发起请求，最后一步答完记为 `completed`，仍需继续才记为 `step-limit` | [轮次执行](./src/agent/turn.ts)、[步数配置](./src/agent/factory.ts)、[终端输出](./src/terminal/chat.ts) |
 
-当前通过 `web` Profile 加载插件。终端回车提交问题，生成时按 `Ctrl+C` 停止，空闲时按 `Ctrl+C` 或输入 `/exit` 退出。`/history` 读取当前 Session 中的对话。内存存储只支持同一进程中的会话恢复。
+当前入口通过 `web` Profile 加载插件，`pnpm start` 启动[终端连续对话](./src/terminal/chat.ts)。工具结果会自动带入下一步。每轮默认最多 4 步，当前入口设置为 3 步。普通提问可能多次请求真实模型并产生用量，`/history` 只显示对话正文，`/exit` 退出。内存存储只支持同一进程中的会话恢复。
 
 ### 从现有代码接着学
 
@@ -36,12 +41,17 @@
 2. 在 [工厂](./src/agent/factory.ts) 中沿 `startAgent → initializeAgent` 阅读。先取得会话写入权、重建历史，再建立运行时。Session 已可写时执行 `setup`，同步 `commit` 完成后才登记并通知 Agent 创建。
 3. 通过 [生命周期](./src/agent/lifecycle.ts) 理解正常关闭和启动失败如何共享清理顺序。对照 [Agent 类型](./src/agent/types.ts) 和 [会话事件表](./src/session/events.ts) 理解公开接口与事件数据的关系。
 4. 从[运行时](./src/agent/runtime.ts)的 `send → driveInbox` 跟到[轮次执行](./src/agent/turn.ts)的 `runTurn → runStep`。对照 [Inbox](./src/agent/inbox.ts) 和 [buildModelContext](./src/agent/model-context.ts)，观察消息何时离开队列、确认领取并写入 `user/message`。
-5. [模型选择](./src/agent/model.ts) 优先使用会话记录，其次使用创建 Agent 时传入的 Provider 和模型。[LLM 服务](./src/plugins/llm.ts) 按 Provider 找到[适配器](./src/llm/deepseek.ts)。从 `toDeepSeekRequest()` 看发送的字段，从 `toTextResult()` 和 `toTokenUsage()` 看响应如何转换为应用结果。
+5. [模型选择](./src/agent/model.ts) 优先使用会话记录，其次使用创建 Agent 时传入的 Provider 和模型。[LLM 服务](./src/plugins/llm.ts) 按 Provider 找到[适配器](./src/llm/deepseek.ts)。从 `toDeepSeekRequest()` 看发送的字段，从 `toLlmResult()` 和 `toTokenUsage()` 看响应如何转换为应用结果。
 6. [generateStepReply](./src/agent/request.ts) 记录 `request/prepared`。在同一 Session 内，用它的 `seq` 作为 [buildModelContext](./src/agent/model-context.ts) 的截止位置，通过 `request/failed` 的 `data.requestSeq` 关联调用失败。对照适配器传给 SDK 的 `body.messages` 检查实际请求。
-7. 在 [DeepSeek 适配器](./src/llm/deepseek.ts) 中，`readTextDelta()` 提取正文，`stream.finalMessage()` 提供完整响应。[LLM 服务](./src/plugins/llm.ts) 的 `generateText()` 消费 `streamText()`，通过回调传递正文增量，从 `finish` 取得完整结果。
+7. 在 [DeepSeek 适配器](./src/llm/deepseek.ts) 中，`readTextDelta()` 提取正文，`stream.finalMessage()` 提供完整响应。[LLM 服务](./src/plugins/llm.ts) 的 `generate()` 消费 `stream()`，通过回调传递正文增量，从 `finish` 取得完整结果。
 8. 对照 [AgentEvents.assistantDelta](./src/agent/events.ts) 与 [runStep](./src/agent/turn.ts)，观察实时事件如何通过目标对象过滤监听器，以及助手回答何时写入 Session。
 9. 从 [stopGeneration](./src/agent/runtime.ts) 跟到 [runStep](./src/agent/turn.ts) 的取消处理。已分发的非空正文写入 `assistant/message`，用量为 `null`。若新输入在旧请求结束前到达，`wakeRequested` 会让运行时在收尾后重新检查 Inbox。
 10. 在 [runTerminalChat](./src/terminal/chat.ts) 中，输入循环通过 `whenIdle()` 等待本轮结束，独立的 `SIGINT` 监听器可在等待期间停止生成。`bindOutput()` 只注册一次，实时增量负责正文，会话事件提供用量和结束原因。
+11. [注册插件](./src/plugins/tool-read-dependencies.ts) 使用 `ctx.baseUrl` 指定项目文件地址，调用 [createReadDependenciesTool](./src/tools/read-dependencies.ts) 创建工具。调用方只选择 `section`，工具先校验参数，再读取文件并返回所选分组。
+12. 在 [ToolsService](./src/plugins/tools.ts) 中，`register()` 保存工具描述和执行函数，`listSchemas()` 只返回描述，`execute()` 按工具名称找到本地函数。注册随 Cordis 插件卸载而释放。
+13. [模型请求](./src/agent/request.ts) 把工具描述写入 `request/prepared.config.tools` 并复用这份配置。[适配器](./src/llm/deepseek.ts) 把 `parameters` 转为 `input_schema`，将响应中的 `tool_use` 转为 `tool-call`。[轮次执行](./src/agent/turn.ts) 写入完整的 `assistant/message`。
+14. [runStep](./src/agent/turn.ts) 保存助手消息后调用 [executeToolCalls](./src/agent/execute-tools.ts)，每个调用对应一条 `tool/call` 和一条 `tool/result`。[buildModelContext](./src/agent/model-context.ts) 从助手消息取调用，从结果事件取返回值。[toDeepSeekMessages](./src/llm/deepseek.ts) 将多份结果和后续追问合并为一条 `user` 消息。
+15. [runTurn](./src/agent/turn.ts) 第一步领取 `next-turn`，后续步骤领取 `next-step`。工具调用或排队的补充输入都能触发下一步。先判断是否还需要继续，再检查 [maxStepsPerTurn](./src/agent/factory.ts)，避免最后一步正常答完却误报达到上限。
 
 ## 一次请求的完整流程
 
@@ -78,11 +88,11 @@
 
 目标是让 Agent 读取当前项目的 `package.json`，根据真实文件解释依赖。先做只读工具，写入和命令执行前落实权限与确认。
 
-- [ ] **1. 第一个只读工具**　定义 `read_package_dependencies`，由同一份参数定义生成 JSON Schema 并校验输入，实际读取所选依赖分组。
-- [ ] **2. 工具注册与查找**　通过 Cordis 注册工具，列出模型可以看到的定义，并按名称找到本地执行函数。
-- [ ] **3. 模型选择工具**　在请求中记录并发送可用工具，从流式响应获取完整调用 ID、名称和参数，保留同一回答中的正文。
-- [ ] **4. 工具执行与结果回传**　记录模型发起的调用，校验参数、执行工具，按调用 ID 关联结果，区分工具失败与模型请求失败。
-- [ ] **5. 多步执行**　让工具结果驱动同一 Turn 的下一个 Step，模型读取结果后回答，支持停止生成和步数限制。
+- [x] **1. 第一个只读工具**　定义 `read_package_dependencies`，由同一份参数定义生成 JSON Schema 并校验输入，实际读取所选依赖分组。
+- [x] **2. 工具注册与查找**　通过 Cordis 注册工具，列出模型可以看到的定义，并按名称找到本地执行函数。
+- [x] **3. 模型选择工具**　在请求中记录并发送可用工具，从流式响应获取完整调用 ID、名称和参数，保留同一回答中的正文。
+- [x] **4. 工具执行与结果回传**　记录模型发起的调用，校验参数、执行工具，按调用 ID 关联结果，区分工具失败与模型请求失败。
+- [x] **5. 多步执行**　让工具结果驱动同一 Turn 的下一个 Step，模型读取结果后回答，支持停止生成和步数限制。
 - [ ] **6. 多个工具调用**　处理一轮中的多个调用，按工具特性选择并行或串行执行，核对结果顺序、失败记录和后续对话。
 
 ## 第四至第七阶段
