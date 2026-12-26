@@ -2,6 +2,7 @@ import type { TokenUsage } from './types.ts'
 
 export type LlmFailure
   = | { kind: 'provider-not-registered' }
+    | { kind: 'context-budget-exceeded' }
     | { kind: 'stream' }
     | { kind: 'request', status: number | undefined }
     | { kind: 'refusal' | 'invalid-response', usage: TokenUsage }

@@ -4,9 +4,9 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第四阶段第 2 课「工具可见性与动态工具选择范围」已完成。Agent 在每个 Step 确定向模型声明的工具，执行前再次核对可见性和注册对象。下一课是第四阶段第 3 课「Token 统计与上下文预算管理」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
+**当前进度**　第四阶段第 3 课「Token 统计与上下文预算管理」已完成。Agent 在每个 Step 估算输入，记录预算并在发送前拦截超限请求。下一课是第四阶段第 4 课「按 Turn 裁剪历史消息」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
 
-**近期验收**　请求前分别估算系统提示词、消息和本步工具声明占用的 Token，扣除预留输出和余量，记录剩余输入预算。观察工具结果进入下一步后消息占用的变化，核对响应中的实际输入用量。估算超出预算时在本地停止请求，能从 Session 找到原因。
+**近期验收**　在工具结果进入下一步后，若输入超限，按整轮移除最早的历史消息，保留当前轮的全部 Step、最新系统提示词和本步工具声明。记录每次请求保留的起始轮次，能用完整的 Session 还原裁剪前后的两次请求。只剩当前轮仍超限时继续在本地拦截。
 
 ## 已完成的基础
 
@@ -35,8 +35,9 @@
 | 多个工具调用与并发调度 | 并发上限设为 1、2、3 时峰值均符合配置。独占调用与其他调用不重叠，完成顺序不影响结果顺序。部分失败时下一步仍收到全部结果。停止时等待已启动的调用结束，为其余调用补齐取消结果 | [工具声明](./src/tools/types.ts)、[工具注册](./src/plugins/tools.ts)、[并发配置](./src/agent/factory.ts)、[分组与执行](./src/agent/execute-tools.ts) |
 | 动态系统提示词与项目环境信息 | 本地模拟模型响应时，三次请求只写入两条系统提示词。用请求序号还原的内容与 SDK 请求体一致。工具执行后切换文件，下一步使用新路径。恢复会话后相同内容不会重复写入 | [系统提示词服务](./src/plugins/system-prompt.ts)、[Agent 配置](./src/agent/types.ts)、[轮次执行](./src/agent/turn.ts)、[上下文构建](./src/agent/model-context.ts) |
 | 工具可见性与动态工具选择范围 | 本地模拟模型响应，核对每步工具声明与 SDK 请求一致。隐藏时不发送工具字段，开放后可读取真实依赖。请求期间新增的工具到下一步才可用，撤销、卸载或同名替换会阻止尚未启动的调用。历史结果保留，不同 Agent 的过滤规则相互独立 | [工具集合](./src/tools/types.ts)、[工具服务](./src/plugins/tools.ts)、[请求准备](./src/agent/request.ts)、[工具执行](./src/agent/execute-tools.ts) |
+| Token 统计与上下文预算管理 | 本地模拟流式响应并读取项目依赖，工具结果回传后估算输入从 217 增至 334。输入预算恰好够用时发送，少 1 个 Token 时拦截。失败记录能关联到本步预算，响应中的实际输入用量计入缓存读写 | [预算估算](./src/llm/context-budget.ts)、[配置校验](./src/agent/factory.ts)、[请求准备](./src/agent/request.ts)、[事件定义](./src/session/events.ts) |
 
-当前入口通过 `web` Profile 加载插件，在同一个 Agent 中两次询问 TypeScript 版本声明。第一次不提供工具，第二次开放 `read_package_dependencies`，终端按 Step 显示可用工具和执行结果。`pnpm start` 会请求真实模型并产生用量，两轮合计最多四次请求。内存存储只支持同一进程中的会话恢复。
+当前入口通过 `web` Profile 加载插件，请求读取 TypeScript 版本声明。上下文上限为 400，扣除 256 个输出 Token 和 128 个余量后，输入预算只有 16，第一步会在本地停止。调高上限后运行 `pnpm start` 可能产生真实模型用量，本轮最多发出两次请求。内存存储只支持同一进程中的会话恢复。
 
 ### 从现有代码接着学
 
@@ -58,12 +59,14 @@
 16. [ToolsService](./src/plugins/tools.ts) 保存工具的 `parallelSafe` 声明。[groupToolCalls](./src/agent/execute-tools.ts) 将连续允许并发的调用放在同一组，其余调用各自独占一组。`executeToolCalls` 按组顺序执行，组内有空位就启动下一个调用，`nextResultIndex` 控制结果写入顺序。停止后仍会为跳过的调用记录 `tool/call` 和取消结果。
 17. [SystemPromptService.build](./src/plugins/system-prompt.ts) 从 YAML 读取角色指令，结合项目目录名、运行环境和当前 Agent 的 `getActiveFile()` 生成完整提示词。[runStep](./src/agent/turn.ts) 对照上一条 `system/message` 决定是否写入。[buildModelContext](./src/agent/model-context.ts) 只取请求序号之前的最新提示词，核对时查看 [DeepSeek 适配器](./src/llm/deepseek.ts) 的 `body.system`。
 18. [generateStepReply](./src/agent/request.ts) 将当前 Agent 的 `isToolVisible` 交给 [captureForStep](./src/plugins/tools.ts)。`stepTools.schemas` 随请求配置写入 Session，`stepTools.resolve()` 留在内存中，供[分组和实际执行](./src/agent/execute-tools.ts)时核对声明、当前可见性与注册对象。
+19. [measureContextBudget](./src/llm/context-budget.ts) 分别估算系统提示词、消息和本步工具声明的用量。[generateStepReply](./src/agent/request.ts) 将配置和预算一起写入 `request/prepared`，剩余输入预算为负时通过 `requestSeq` 关联失败原因。请求成功后，从 [TokenUsage](./src/llm/types.ts) 的 `totalTokens` 扣除 `outputTokens` 得到实际输入用量。
 
 ## 一次请求的完整流程
 
 ```text
 用户输入 → Inbox → 开始 Turn → 领取消息 → 确定模型和系统提示词
-  → 开始 Step 并确认领取 → 记录本步输入和请求参数 → 组装上下文 → 请求模型
+  → 开始 Step 并确认领取 → 记录本步输入 → 组装上下文与工具声明 → 估算预算 → 记录配置和预算
+  → 超限时记录失败并结束本轮，预算充足时请求模型
       ├─ 用户停止 → 保留已分发的非空正文 → 结束 Step 和 Turn → 等待后续输入或处理新的唤醒请求
       ├─ 调用失败 → 记录失败原因 → 结束 Step 和 Turn
       ├─ 按工具分组 → 记录调用并校验执行 → 按请求顺序记录结果 → 结束 Step → 准备下一个 Step
@@ -105,9 +108,10 @@
 
 - [x] **1. 动态系统提示词与项目环境信息**　每步读取当前环境，按内容变化记录完整提示词，按请求序号还原历史。
 - [x] **2. 工具可见性与动态工具选择范围**　按 Agent 和当前任务决定每步向模型声明的工具，在执行前核对工具仍然可用。
-- [ ] **3. Token 统计与上下文预算管理**　估算本步输入，预留输出与余量，超预算时停止发送，正常返回后核对实际用量。
+- [x] **3. Token 统计与上下文预算管理**　估算本步输入，预留输出与余量，超预算时停止发送，正常返回后核对实际用量。
+- [ ] **4. 按 Turn 裁剪历史消息**　按预算保留最近的连续轮次，保护当前轮的工具调用和结果。保留完整 Session，按记录的起始轮次和请求序号还原输入。
 
-后续围绕历史裁剪与压缩、长工具结果、记忆与请求重建展开。长对话和大文件结果都要能在预算内发出请求，并能追溯保留及省略了哪些信息。
+后续围绕历史压缩、长工具结果、记忆与请求重建展开。长对话和大文件结果都要能在预算内发出请求，并能追溯保留及省略了哪些信息。
 
 ## 第五至第七阶段
 

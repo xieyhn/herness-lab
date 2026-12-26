@@ -12,6 +12,8 @@ import { waitForStartupStep, watchAgentStartup } from './startup.ts'
 
 const DEFAULT_MAX_STEPS_PER_TURN = 4
 const DEFAULT_MAX_PARALLEL_TOOL_CALLS = 2
+const DEFAULT_CONTEXT_LIMIT_TOKENS = 8192
+const DEFAULT_HEADROOM_TOKENS = 256
 
 interface StartRequest extends AgentStartOptions {
   mode: SessionMode
@@ -55,15 +57,25 @@ export function createAgentFactory(loopCtx: Context) {
     const agentOptions: AgentOptions = {
       maxStepsPerTurn: DEFAULT_MAX_STEPS_PER_TURN,
       maxParallelToolCalls: DEFAULT_MAX_PARALLEL_TOOL_CALLS,
+      contextLimitTokens: DEFAULT_CONTEXT_LIMIT_TOKENS,
+      headroomTokens: DEFAULT_HEADROOM_TOKENS,
       ...request.agentOptions,
     }
 
-    for (const key of ['maxStepsPerTurn', 'maxParallelToolCalls'] as const) {
+    for (const key of ['maxStepsPerTurn', 'maxParallelToolCalls', 'contextLimitTokens'] as const) {
       const value = agentOptions[key]
 
       if (!Number.isSafeInteger(value) || value < 1)
         throw new RangeError(`${key} 必须是正安全整数`)
     }
+
+    const { headroomTokens, maxTokens } = agentOptions
+
+    if (!Number.isSafeInteger(headroomTokens) || headroomTokens < 0)
+      throw new RangeError('headroomTokens 必须是非负安全整数')
+
+    if (maxTokens !== undefined && (!Number.isSafeInteger(maxTokens) || maxTokens < 1))
+      throw new RangeError('maxTokens 必须是正安全整数')
 
     const data = await waitForStartupStep(startup.signal, request.acquireData, releaseLateData)
     const lifecycle = new AgentLifecycle(loopCtx, data, active)

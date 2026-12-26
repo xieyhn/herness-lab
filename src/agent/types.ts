@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { ContextLimits } from '../llm/context-budget.ts'
 import type { Session } from '../session/session.ts'
 import type { InboxTarget, ModelSelection, SessionHeaderMeta } from '../session/types.ts'
 import type { ToolFilter } from '../tools/types.ts'
@@ -9,7 +10,7 @@ import type { AgentModel } from './model.ts'
 export type AgentStartSource = 'startup' | 'resume'
 export type Awaitable<T> = T | Promise<T>
 
-export interface AgentOptions extends Partial<Pick<ModelSelection, 'provider' | 'model'>> {
+export interface AgentOptions extends ContextLimits, Partial<Pick<ModelSelection, 'provider' | 'model'>> {
   // 返回允许发给模型的项目相对路径
   getActiveFile?: () => string | undefined
   isToolVisible?: ToolFilter

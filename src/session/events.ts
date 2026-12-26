@@ -1,3 +1,4 @@
+import type { ContextBudget } from '../llm/context-budget.ts'
 import type { LlmFailure } from '../llm/error.ts'
 import type { LlmConfig, LlmResult } from '../llm/types.ts'
 import type { TextBlock, ToolCallBlock, ToolResultBlock } from '../message/types.ts'
@@ -25,7 +26,10 @@ export interface SessionEventMap {
 
   'system/message': { content: string }
   'user/message': UserMessage
-  'request/prepared': StepPosition & { config: LlmConfig }
+  'request/prepared': StepPosition & {
+    config: LlmConfig
+    budget: ContextBudget
+  }
   'request/failed': {
     requestSeq: number
     failure: Readonly<LlmFailure | { kind: 'timeout' | 'unknown' }>
