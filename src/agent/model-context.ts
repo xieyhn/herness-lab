@@ -17,7 +17,7 @@ export function buildModelContext(
         messages.push({ role: 'user', content: event.data.content })
         break
       case 'assistant/message': {
-        const text = event.data.content
+        const text = event.data.text
 
         if (text.trim()) {
           messages.push({

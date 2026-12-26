@@ -1,3 +1,4 @@
+import type { GenerateTextResult } from '../llm/types.ts'
 import type { UserMessage } from '../message/user-message.ts'
 import type { InboxSplice, ModelSelection } from './types.ts'
 
@@ -12,15 +13,20 @@ export interface StepPosition extends TurnPosition {
 export interface SessionEventMap {
   'agent/inbox/spliced': InboxSplice
   'model/selection': ModelSelection
+
   'turn/start': TurnPosition
   'step/start': StepPosition
+
   'system/message': { readonly content: string }
   'user/message': UserMessage
-  'assistant/message': { readonly content: string }
+  'assistant/message': GenerateTextResult
+
   'step/end': StepPosition
+
   'turn/end': TurnPosition & {
-    readonly reason: 'completed' | 'aborted' | 'error' | 'interrupted'
+    readonly reason: 'completed' | 'max-tokens' | 'aborted' | 'error' | 'interrupted'
   }
+
   'session/end-seed': Record<string, never>
 }
 

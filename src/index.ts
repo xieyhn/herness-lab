@@ -1,69 +1,57 @@
-import { buildModelContext } from './agent/model-context.ts'
 import { bootProfile } from './bootstrap/boot.ts'
-import { createUserMessage } from './message/user-message.ts'
+import { LlmError } from './llm/error.ts'
+
+function reportError(error: unknown) {
+  if (error instanceof LlmError)
+    console.error(error.message, error.failure)
+  else if (error instanceof Error)
+    console.error(error.message)
+  else
+    console.error('Agent 运行失败')
+
+  process.exitCode = 1
+}
 
 async function main() {
   const ctx = await bootProfile('web')
 
   try {
     const { agent } = await ctx.agents.create({
-      sessionId: 'context-demo',
+      sessionId: 'driver-demo',
+      agentOptions: {
+        provider: 'deepseek-official',
+        model: 'deepseek-flash',
+        maxTokens: 96,
+      },
     })
 
-    const { session, inbox } = agent
-    const systemPrompt = agent.getPersonaPrefix()
+    agent.ctx.on('agent/error', ({ error }) => reportError(error))
 
-    session.append({
-      type: 'system/message',
-      data: { content: systemPrompt },
+    agent.send('用一句话解释闭包。')
+
+    agent.send('请改用生活中的例子。', {
+      target: 'next-step',
     })
 
-    // 预置上一轮对话。
-    session.append({
-      type: 'user/message',
-      data: createUserMessage('项目代号是青松-41。'),
-    })
+    agent.send('再用一句话解释事件循环。')
 
-    session.append({
-      type: 'assistant/message',
-      data: { content: '记住了。' },
-    })
+    console.log(agent.status)
 
-    // 本轮已经记录的用户输入。
-    session.append({
-      type: 'user/message',
-      data: createUserMessage('当前的项目代号是什么？请只回答代号。'),
-    })
+    await agent.whenIdle()
 
-    // 等待下一轮处理的消息。
-    inbox.append(
-      'next-turn',
-      createUserMessage('把项目代号改成紫竹-73。'),
-    )
+    for (const event of await agent.session.readEvents()) {
+      if (event.type === 'step/start' || event.type === 'turn/end')
+        console.log(event.type, event.data)
 
-    const context = buildModelContext(await session.readEvents())
+      if (event.type === 'assistant/message')
+        console.log(event.data.text)
+    }
 
-    console.dir(context, { depth: null })
-
-    const result = await ctx.llm.generateText({
-      ...context,
-      provider: 'deepseek-official',
-      model: 'deepseek-flash',
-      maxTokens: 64,
-      signal: AbortSignal.timeout(30_000),
-    })
-
-    console.log(result.finishReason, result.text)
+    console.log(agent.status)
   }
   finally {
     await ctx.fiber.dispose()
   }
 }
 
-main().catch((error: unknown) => {
-  console.error(error instanceof Error
-    ? error.message
-    : '模型调用失败')
-
-  process.exitCode = 1
-})
+main().catch(reportError)

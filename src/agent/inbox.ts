@@ -153,6 +153,10 @@ export class AgentInbox {
     return this.readState().queues['next-step']
   }
 
+  get hasPending() {
+    return this.nextTurn.length > 0 || this.nextStep.length > 0
+  }
+
   append(target: InboxTarget, message: UserMessage) {
     const start = this.readState().queues[target].length
 

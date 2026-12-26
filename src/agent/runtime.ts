@@ -2,11 +2,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '../session/session.ts'
 import type { ModelSelection } from '../session/types.ts'
 import type { InboxState } from './inbox.ts'
-import type { Agent, AgentOptions, MaintenanceTask } from './types.ts'
+import type { Agent, AgentOptions, MaintenanceTask, SendOptions } from './types.ts'
+import { createUserMessage } from '../message/user-message.ts'
 import { AgentEvents } from './events.ts'
 import { AgentInbox } from './inbox.ts'
 import { AgentModel } from './model.ts'
 import { createAgentScope } from './scope.ts'
+import { runTurn } from './turn.ts'
 
 interface RuntimeReaders {
   modelSelection: () => ModelSelection | null
@@ -15,7 +17,8 @@ interface RuntimeReaders {
 
 type AgentPhase
   = | { kind: 'idle' }
-    | { kind: 'maintenance', controller: AbortController }
+    | { kind: 'maintenance', controller: AbortController, wakeRequested: boolean }
+    | { kind: 'running', controller: AbortController }
 
 export class AgentRuntime implements Agent {
   readonly model: AgentModel
@@ -30,6 +33,8 @@ export class AgentRuntime implements Agent {
 
   private closing = false
 
+  private readonly events: AgentEvents
+
   constructor(
     loopCtx: Context,
     readonly session: Session,
@@ -41,7 +46,8 @@ export class AgentRuntime implements Agent {
     this.scope = createAgentScope(loopCtx, this)
 
     this.model = new AgentModel(options, session, readers.modelSelection)
-    this.inbox = new AgentInbox(session, readers.inbox, new AgentEvents(loopCtx, this))
+    this.events = new AgentEvents(loopCtx, this)
+    this.inbox = new AgentInbox(session, readers.inbox, this.events)
   }
 
   get ctx() {
@@ -50,6 +56,12 @@ export class AgentRuntime implements Agent {
 
   get sessionId() {
     return this.session.id
+  }
+
+  get status(): Agent['status'] {
+    return this.phase.kind === 'running'
+      ? 'running'
+      : 'idle'
   }
 
   getPersonaPrefix() {
@@ -66,21 +78,30 @@ export class AgentRuntime implements Agent {
     const controller = new AbortController()
     const done = Promise.withResolvers<void>()
 
-    this.phase = {
-      kind: 'maintenance',
+    const maintenance = {
+      kind: 'maintenance' as const,
       controller,
+      wakeRequested: false,
     }
 
+    this.phase = maintenance
     this.activityDone = done.promise
 
     return (async () => {
+      let result: T
+
       try {
-        return await task(controller.signal)
+        result = await task(controller.signal)
       }
       finally {
         this.phase = { kind: 'idle' }
         done.resolve()
       }
+
+      if (maintenance.wakeRequested)
+        void this.driveInbox()
+
+      return result
     })()
   }
 
@@ -98,7 +119,7 @@ export class AgentRuntime implements Agent {
   async shutdown() {
     this.closing = true
 
-    if (this.phase.kind === 'maintenance') {
+    if (this.phase.kind !== 'idle') {
       this.phase.controller.abort(
         new Error(`Agent ${this.sessionId} 正在关闭`),
       )
@@ -107,5 +128,46 @@ export class AgentRuntime implements Agent {
     await this.whenIdle()
 
     await this.scope.dispose()
+  }
+
+  private async driveInbox() {
+    if (this.closing || this.phase.kind !== 'idle' || !this.inbox.hasPending)
+      return
+
+    const controller = new AbortController()
+    const done = Promise.withResolvers<void>()
+
+    this.phase = { kind: 'running', controller }
+    this.activityDone = done.promise
+
+    try {
+      while (this.inbox.hasPending) {
+        controller.signal.throwIfAborted()
+        await runTurn(this, controller.signal)
+      }
+    }
+    catch (error) {
+      if (!controller.signal.aborted)
+        this.events.failed(error)
+    }
+    finally {
+      this.phase = { kind: 'idle' }
+      done.resolve()
+    }
+  }
+
+  send(text: string, { target = 'next-turn', wakeup = true }: SendOptions = {}) {
+    if (this.closing)
+      throw new Error(`Agent ${this.sessionId} 已关闭`)
+
+    this.inbox.append(target, createUserMessage(text))
+
+    if (!wakeup)
+      return
+
+    if (this.phase.kind === 'maintenance')
+      this.phase.wakeRequested = true
+    else if (this.phase.kind === 'idle')
+      void this.driveInbox()
   }
 }

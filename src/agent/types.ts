@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '../session/session.ts'
-import type { ModelSelection, SessionHeaderMeta } from '../session/types.ts'
+import type { InboxTarget, ModelSelection, SessionHeaderMeta } from '../session/types.ts'
 import type { AgentInbox } from './inbox.ts'
 import type { AgentModel } from './model.ts'
 
@@ -8,10 +8,16 @@ export type AgentStartSource = 'startup' | 'resume'
 export type Awaitable<T> = T | Promise<T>
 
 export interface AgentOptions extends Partial<Pick<ModelSelection, 'provider' | 'model'>> {
+  readonly maxTokens?: number
   readonly reasoningEffort?: ModelSelection['reasoningEffort']
 }
 
 export type MaintenanceTask<T> = (signal: AbortSignal) => Promise<T>
+
+export interface SendOptions {
+  readonly target?: InboxTarget
+  readonly wakeup?: boolean
+}
 
 export interface Agent {
   readonly sessionId: string
@@ -20,7 +26,9 @@ export interface Agent {
   readonly options: AgentOptions
   readonly model: AgentModel
   readonly inbox: AgentInbox
+  readonly status: 'idle' | 'running'
 
+  send: (text: string, options?: SendOptions) => void
   getPersonaPrefix: () => string
   runMaintenance: <T>(task: MaintenanceTask<T>) => Promise<T>
   whenIdle: () => Promise<void>

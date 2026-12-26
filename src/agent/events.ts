@@ -26,6 +26,7 @@ declare module '@deepseek-ai/cordis' {
     'agent/inbox/inserted': AgentListener<InboxMessagePayload>
     'agent/inbox/claimed': AgentListener<InboxMessagePayload & { turn: number }>
     'agent/inbox/discarded': AgentListener<InboxMessagePayload>
+    'agent/error': AgentListener<{ error: unknown }>
   }
 }
 
@@ -68,5 +69,12 @@ export class AgentEvents implements InboxNotifications {
 
   discarded(message: UserMessage) {
     this.notify(() => this.ctx.emit(this.target, 'agent/inbox/discarded', { agent: this.agent, message }))
+  }
+
+  failed(error: unknown) {
+    this.notify(() => this.ctx.emit(this.target, 'agent/error', {
+      agent: this.agent,
+      error,
+    }))
   }
 }
