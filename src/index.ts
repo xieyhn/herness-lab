@@ -1,4 +1,5 @@
 import { bootProfile } from './bootstrap/boot.ts'
+import { LlmError } from './llm/error.ts'
 import { createUserMessage } from './message/user-message.ts'
 
 async function main() {
@@ -7,7 +8,7 @@ async function main() {
   try {
     const message = createUserMessage('用一句话解释 Agent 的工具调用。')
 
-    const answer = await ctx.llm.generateText({
+    const result = await ctx.llm.generateText({
       provider: 'deepseek-official',
       model: 'deepseek-flash',
       messages: [message],
@@ -15,7 +16,11 @@ async function main() {
       signal: AbortSignal.timeout(30_000),
     })
 
-    console.log(answer)
+    console.log(result.text)
+    console.log(result.finishReason, result.usage)
+
+    if (result.finishReason === 'max-tokens')
+      console.warn('回答已达到输出上限，以上内容可能不完整。')
   }
   finally {
     await ctx.fiber.dispose()
@@ -23,8 +28,12 @@ async function main() {
 }
 
 main().catch((error: unknown) => {
-  console.error(error instanceof Error
-    ? error.message
-    : '模型调用失败')
+  if (error instanceof LlmError)
+    console.error(error.message, error.failure)
+  else if (error instanceof Error)
+    console.error(error.message)
+  else
+    console.error('模型调用失败')
+
   process.exitCode = 1
 })
