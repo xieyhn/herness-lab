@@ -1,41 +1,51 @@
 import { bootProfile } from './bootstrap/boot.ts'
-import { createUserMessage } from './message/user-message.ts'
 
 async function main() {
   const ctx = await bootProfile('web')
 
   try {
-    const question = createUserMessage('用三句话解释异步生成器，并举一个例子。')
-
-    const stream = ctx.llm.streamText({
-      provider: 'deepseek-official',
-      model: 'deepseek-flash',
-      systemPrompt: '你是一名 TypeScript 老师。',
-      messages: [question],
-      maxTokens: 256,
-      signal: AbortSignal.timeout(30_000),
+    const { agent } = await ctx.agents.create({
+      sessionId: 'stream-demo',
+      agentOptions: {
+        provider: 'deepseek-official',
+        model: 'deepseek-flash',
+        maxTokens: 256,
+      },
     })
 
     let displayedText = ''
-    let deltaCount = 0
+    let runError: unknown
 
-    for await (const chunk of stream) {
-      if (chunk.type === 'text-delta') {
-        deltaCount += 1
-        displayedText += chunk.text
-        process.stdout.write(chunk.text)
-        continue
-      }
+    agent.ctx.on('agent/assistant-stream', ({ text }) => {
+      displayedText += text
+      process.stdout.write(text)
+    })
 
-      const { text, finishReason, usage } = chunk.result
+    agent.ctx.on('agent/error', ({ error }) => {
+      runError = error
+    })
 
-      console.log('\n', {
-        deltaCount,
-        sameText: displayedText === text,
-        finishReason,
-        usage,
-      })
-    }
+    agent.send('用三句话解释异步生成器，并举一个例子。')
+
+    await agent.whenIdle()
+    console.log()
+
+    if (runError !== undefined)
+      throw runError
+
+    const history = await agent.session.readEvents()
+    const replies = history.filter(event => event.type === 'assistant/message')
+    const [reply] = replies
+
+    if (!reply || replies.length !== 1)
+      throw new Error(`本轮应有一条回答，实际有 ${replies.length} 条`)
+
+    console.log({
+      replyCount: replies.length,
+      sameText: displayedText === reply.data.text,
+      finishReason: reply.data.finishReason,
+      usage: reply.data.usage,
+    })
   }
   finally {
     await ctx.fiber.dispose()
@@ -45,7 +55,7 @@ async function main() {
 main().catch((error) => {
   const message = error instanceof Error
     ? error.message
-    : '流式请求失败'
+    : 'Agent 运行失败'
 
   console.error(message)
   process.exitCode = 1

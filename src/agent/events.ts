@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { UserMessage } from '../message/user-message.ts'
+import type { StepPosition } from '../session/events.ts'
 import type { InboxNotifications } from './inbox.ts'
 import type { AgentEventTarget } from './scope.ts'
 import type { Agent, AgentStartSource, Awaitable } from './types.ts'
@@ -27,6 +28,7 @@ declare module '@deepseek-ai/cordis' {
     'agent/inbox/claimed': AgentListener<InboxMessagePayload & { turn: number }>
     'agent/inbox/discarded': AgentListener<InboxMessagePayload>
     'agent/error': AgentListener<{ error: unknown }>
+    'agent/assistant-stream': AgentListener<StepPosition & { text: string }>
   }
 }
 
@@ -75,6 +77,14 @@ export class AgentEvents implements InboxNotifications {
     this.notify(() => this.ctx.emit(this.target, 'agent/error', {
       agent: this.agent,
       error,
+    }))
+  }
+
+  assistantDelta(position: StepPosition, text: string) {
+    this.notify(() => this.ctx.emit(this.target, 'agent/assistant-stream', {
+      ...position,
+      agent: this.agent,
+      text,
     }))
   }
 }

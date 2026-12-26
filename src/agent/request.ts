@@ -1,6 +1,6 @@
 import type { SessionEventMap, StepPosition } from '../session/events.ts'
 import type { ModelSelection } from '../session/types.ts'
-import type { Agent } from './types.ts'
+import type { TurnContext } from './types.ts'
 import { LlmError } from '../llm/error.ts'
 import { buildModelContext } from './model-context.ts'
 
@@ -15,10 +15,9 @@ function describeFailure(error: unknown): SessionEventMap['request/failed']['fai
 }
 
 export async function generateStepReply(
-  agent: Agent,
+  { agent, signal, events }: TurnContext,
   position: StepPosition,
   selection: ModelSelection,
-  signal: AbortSignal,
 ) {
   const { session } = agent
   const history = await session.readEvents()
@@ -40,18 +39,19 @@ export async function generateStepReply(
     },
   })
 
-  const context = buildModelContext(history, prepared.seq)
+  const modelContext = buildModelContext(history, prepared.seq)
   const timeout = AbortSignal.timeout(30_000)
   const requestSignal = AbortSignal.any([signal, timeout])
 
   try {
     const result = await agent.ctx.llm.generateText({
       ...prepared.data.config,
-      ...context,
+      ...modelContext,
       signal: requestSignal,
-    })
+    }, text => events.assistantDelta(position, text))
 
     requestSignal.throwIfAborted()
+
     return result
   }
   catch (error) {

@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '../session/session.ts'
 import type { InboxTarget, ModelSelection, SessionHeaderMeta } from '../session/types.ts'
+import type { AgentEvents } from './events.ts'
 import type { AgentInbox } from './inbox.ts'
 import type { AgentModel } from './model.ts'
 
@@ -32,6 +33,12 @@ export interface Agent {
   getPersonaPrefix: () => string
   runMaintenance: <T>(task: MaintenanceTask<T>) => Promise<T>
   whenIdle: () => Promise<void>
+}
+
+export interface TurnContext {
+  agent: Agent
+  signal: AbortSignal
+  events: Pick<AgentEvents, 'assistantDelta'>
 }
 
 export interface AgentHandle {

@@ -143,7 +143,7 @@ export class AgentRuntime implements Agent {
     try {
       while (this.inbox.hasPending) {
         controller.signal.throwIfAborted()
-        await runTurn(this, controller.signal)
+        await runTurn({ agent: this, signal: controller.signal, events: this.events })
       }
     }
     catch (error) {

@@ -1,14 +1,14 @@
 import type { UserMessage } from '../message/user-message.ts'
 import type { SessionEventMap, StepPosition } from '../session/events.ts'
-import type { Agent } from './types.ts'
+import type { TurnContext } from './types.ts'
 import { generateStepReply } from './request.ts'
 
 async function runStep(
-  agent: Agent,
+  context: TurnContext,
   position: StepPosition,
   messages: readonly UserMessage[],
-  signal: AbortSignal,
 ) {
+  const { agent, signal } = context
   const { session } = agent
   const selection = agent.model.current()
 
@@ -38,7 +38,7 @@ async function runStep(
       session.append({ type: 'user/message', data: message })
     }
 
-    const result = await generateStepReply(agent, position, selection, signal)
+    const result = await generateStepReply(context, position, selection)
     signal.throwIfAborted()
 
     session.append({ type: 'assistant/message', data: result })
@@ -50,7 +50,8 @@ async function runStep(
   }
 }
 
-export async function runTurn(agent: Agent, signal: AbortSignal) {
+export async function runTurn(context: TurnContext) {
+  const { agent, signal } = context
   const { session, inbox } = agent
   const turn = agent.ctx.agents.turnBoundaryOf(session).lastTurn + 1
 
@@ -77,7 +78,7 @@ export async function runTurn(agent: Agent, signal: AbortSignal) {
 
       step += 1
 
-      const finish = await runStep(agent, { turn, step }, messages, signal)
+      const finish = await runStep(context, { turn, step }, messages)
 
       if (finish === 'max-tokens')
         reason = 'max-tokens'

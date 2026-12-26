@@ -40,9 +40,11 @@ export default class LlmService extends Service {
     return adapter(request)
   }
 
-  async generateText(request: GenerateTextRequest) {
+  async generateText(request: GenerateTextRequest, onTextDelta?: (text: string) => void) {
     for await (const chunk of this.streamText(request)) {
-      if (chunk.type === 'finish')
+      if (chunk.type === 'text-delta')
+        onTextDelta?.(chunk.text)
+      else if (chunk.type === 'finish')
         return chunk.result
     }
 
