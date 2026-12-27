@@ -81,13 +81,16 @@ export function createAgentFactory(loopCtx: Context) {
       throw new RangeError('toolResultPageChars 必须是正安全整数')
 
     if (agentOptions.autoCompaction) {
-      const { thresholdRatio, retainTokens } = agentOptions.autoCompaction
+      const { thresholdRatio, retainTokens, pruneKeepChars } = agentOptions.autoCompaction
 
       if (!(thresholdRatio > 0 && thresholdRatio <= 1))
         throw new RangeError('thresholdRatio 必须大于 0 且不超过 1')
 
       if (!Number.isSafeInteger(retainTokens) || retainTokens < 1)
         throw new RangeError('retainTokens 必须是正安全整数')
+
+      if (pruneKeepChars !== undefined && (!Number.isSafeInteger(pruneKeepChars) || pruneKeepChars < 2))
+        throw new RangeError('pruneKeepChars 必须是至少为 2 的安全整数')
     }
 
     const data = await waitForStartupStep(startup.signal, request.acquireData, releaseLateData)

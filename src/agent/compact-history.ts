@@ -5,6 +5,7 @@ import type { Agent, TurnContext } from './types.ts'
 import { estimateListTokens, measureContextBudget } from '../llm/context-budget.ts'
 import { readContextHistory } from './model-context.ts'
 import { sendPreparedRequest } from './request.ts'
+import { planToolPruning } from './tool-result.ts'
 
 function userText(text: string): UserModelMessage {
   return {
@@ -183,7 +184,7 @@ export async function compactIfNeeded(
 ) {
   const { agent, signal } = context
   const policy = agent.options.autoCompaction
-  const history = readContextHistory(events)
+  let history = readContextHistory(events)
 
   if (!policy || history.turnStarts.size < 2)
     return history
@@ -195,14 +196,18 @@ export async function compactIfNeeded(
   if (latestTurnOrCompaction?.type !== 'turn/start')
     return history
 
-  const { systemPrompt } = history
-
-  const full = {
-    systemPrompt,
-    messages: collectHistoryMessages(history),
+  function measureFullInput(source: ContextHistory) {
+    return measureContextBudget(
+      {
+        systemPrompt: source.systemPrompt,
+        messages: collectHistoryMessages(source),
+      },
+      config,
+      agent.options,
+    )
   }
 
-  const budget = measureContextBudget(full, config, agent.options)
+  let budget = measureFullInput(history)
 
   const thresholdTokens = Math.min(
     Math.floor(budget.contextLimitTokens * policy.thresholdRatio),
@@ -218,12 +223,37 @@ export async function compactIfNeeded(
     throw new Error('找不到当前轮的消息起点')
 
   const current = {
-    systemPrompt,
+    systemPrompt: history.systemPrompt,
     messages: history.messages.slice(currentStart),
   }
 
   if (measureContextBudget(current, config, agent.options).remainingInputTokens < 0)
     return history
+
+  if (policy.pruneKeepChars !== undefined) {
+    const replacements = planToolPruning(history.pruneCandidates, policy.pruneKeepChars)
+
+    if (replacements.length) {
+      signal.throwIfAborted()
+
+      agent.session.append({
+        type: 'compaction/prune',
+        data: {
+          inputTokensBefore: budget.estimatedInputTokens,
+          replacements,
+        },
+      })
+
+      history = readContextHistory(await agent.session.readEvents())
+
+      signal.throwIfAborted()
+
+      budget = measureFullInput(history)
+
+      if (budget.estimatedInputTokens < thresholdTokens)
+        return history
+    }
+  }
 
   const throughTurn = findLastTurnToCompact(history, policy.retainTokens)
 

@@ -4,9 +4,9 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第四阶段第 6 课「自动压缩与历史保留策略」和第 7 课「长工具结果预览与按需读取」已完成。当前轮单独超限时跳过历史压缩。长工具结果在 Session 中保留原文，模型可以按结果序号继续读取。下一课是第四阶段第 8 课「历史工具结果裁剪」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
+**当前进度**　第四阶段「上下文工程」已完成。达到压缩阈值时，先裁剪已正常完成轮次的长工具结果，重新估算后再决定是否生成摘要。下一课是第五阶段第 1 课「SQLite 持久化与跨进程恢复」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
 
-**近期验收**　观察多次工具调用和分页读取如何累积上下文占用。出现压力时先缩短历史工具结果，再重新估算是否需要调用摘要模型。保留工具调用与结果的关联、原文读取能力和裁剪前后请求的还原能力。
+**近期验收**　首次启动创建会话并告知项目代号，退出进程后用同一个会话 ID 恢复。确认恢复时沿用已记录的模型，第二轮请求包含第一轮的用户消息与助手回答，事件序号连续，新建的会话不带入旧历史。
 
 ## 已完成的基础
 
@@ -40,8 +40,9 @@
 | 手动压缩会话历史 | 本地模拟模型响应，确认普通对话与摘要请求分别记录。压缩后追问携带摘要，早期请求仍能还原原文。重复压缩合并旧摘要，恢复会话后仍有效。截断、未缩短、生成失败或超出预算都保留原文，生成失败时排队的消息仍会被处理 | [手动压缩](./src/agent/compact-history.ts)、[模型请求](./src/agent/request.ts)、[上下文构建](./src/agent/model-context.ts)、[会话事件](./src/session/events.ts) |
 | 自动压缩与历史保留策略 | 本地模拟模型响应并读取真实依赖，工具结果使预估输入从 821 增至 939 个 Token，触发压缩后降至 546 个。只压缩第一轮，保留第二轮原文和第三轮工具调用与结果。压缩失败时继续裁剪，主动停止时不追加请求，当前轮单独超限时跳过摘要 | [压缩策略](./src/agent/compact-history.ts)、[请求准备](./src/agent/step-reply.ts)、[上下文还原](./src/agent/model-context.ts) |
 | 长工具结果预览与按需读取 | 本地模拟模型调用，读取一次 ESLint 依赖后从第二页找到 chai 的版本声明。原文、预览及工具调用 ID 均可核对。并发完成顺序不影响取回位置，更改页长恢复会话后仍按原页长续读。短结果、失败结果及续读返回的页面不再分页 | [结果分页](./src/agent/tool-result.ts)、[工具执行](./src/agent/execute-tools.ts)、[续读工具](./src/tools/read-tool-result.ts)、[事件定义](./src/session/events.ts) |
+| 历史工具结果裁剪 | 本地模拟模型响应，第二轮开始前缩短两页工具结果，估算输入从 786 降至 651 个 Token。阈值为 750 时跳过摘要，降到 600 时按 651 触发摘要。摘要失败仍保留裁剪效果。恢复会话后可还原两次请求并重读原页 | [裁剪计划](./src/agent/tool-result.ts)、[历史还原](./src/agent/model-context.ts)、[自动压缩](./src/agent/compact-history.ts)、[事件定义](./src/session/events.ts) |
 
-当前入口通过 `web` Profile 加载插件，读取本地安装的 ESLint 自身的 `devDependencies`，每页 256 个字符。模拟模型响应时，完整工具结果会使第二步估算输入达到 877 个 Token，超过 816 个的输入预算。分页后第二步和第三步分别为 546 和 729 个 Token。`pnpm start` 将请求真实模型，最多四步。内存存储只支持同一进程中的会话恢复。
+当前入口通过 `web` Profile 加载插件，第一轮分页读取本地 ESLint 的开发依赖，第二轮追问 chai 版本。两轮结束后按请求序号还原工具消息，比较裁剪前后的长度。`pnpm start` 将请求真实模型。当前内存存储只支持同一进程中的会话恢复。
 
 ### 从现有代码接着学
 
@@ -68,12 +69,13 @@
 21. [compactHistory](./src/agent/compact-history.ts) 通过 [runMaintenance](./src/agent/runtime.ts) 在空闲时合并旧摘要和后续消息，关闭工具后调用 [sendPreparedRequest](./src/agent/request.ts)。`compaction/prepared` 记录覆盖轮次、指令、配置和预算，`compaction/result` 记录是否采用和实际用量。只有 `applied` 会改变后续模型上下文。
 22. [generateStepReply](./src/agent/step-reply.ts) 确定模型和工具后调用 [compactIfNeeded](./src/agent/compact-history.ts)。每轮最多尝试一次自动压缩，按完整轮次保留近期原文。[readLatestSummary](./src/agent/model-context.ts) 根据成功摘要的 `requestSeq` 找到 `throughTurn`，还原请求时只跳过已经被摘要覆盖的消息。
 23. [executeToolCalls](./src/agent/execute-tools.ts) 在按顺序写入 `tool/result` 前调用 [prepareToolResult](./src/agent/tool-result.ts)。[readContextHistory](./src/agent/model-context.ts) 优先使用事件中保存的 `preview`。[read_tool_result](./src/tools/read-tool-result.ts) 通过 [ToolExecutionContext](./src/tools/types.ts) 按当前会话的 `resultSeq` 和 `offset` 续读原文。
+24. [readContextHistory](./src/agent/model-context.ts) 在 `turn/end` 的原因为 `completed` 时收集候选结果。[planToolPruning](./src/agent/tool-result.ts) 只缩短有实际收益的成功结果。[compactIfNeeded](./src/agent/compact-history.ts) 把替换内容写入 `compaction/prune` 并重新估算输入。回放时 `targetSeq` 定位要替换的页面事件，`resultSeq` 与 `offset` 仍指向原文。
 
 ## 一次请求的完整流程
 
 ```text
 用户输入 → Inbox → 开始 Turn → 领取消息 → 确定模型和系统提示词
-  → 开始 Step 并确认领取 → 记录本步输入 → 收集系统提示词与工具声明 → 检查自动压缩条件 → 按预算选择摘要与历史轮次 → 记录范围、配置和预算
+  → 开始 Step 并确认领取 → 记录本步输入 → 收集系统提示词与工具声明 → 达到阈值时裁剪历史工具结果 → 重新估算并按需生成摘要 → 按预算选择摘要与历史轮次 → 记录范围、配置和预算
   → 超限时记录失败并结束本轮，预算充足时请求模型
       ├─ 用户停止 → 保留已分发的非空正文 → 结束 Step 和 Turn → 等待后续输入或处理新的唤醒请求
       ├─ 调用失败 → 记录失败原因 → 结束 Step 和 Turn
@@ -121,14 +123,17 @@
 - [x] **5. 手动压缩会话历史**　在空闲时通过 LLM Service 生成摘要，记录覆盖范围与用量。后续请求将摘要纳入预算，保留系统提示词及新消息，验证原始历史和旧请求仍可还原。
 - [x] **6. 自动压缩与历史保留策略**　按 Token 用量触发压缩，按完整轮次保留最近的原文，保护当前轮的工具调用与结果。压缩成功后重新构建上下文，未采用摘要时继续按预算裁剪。
 - [x] **7. 长工具结果预览与按需读取**　保留完整工具结果，按页向模型提供内容，支持在当前会话中继续读取。确认后续页面不会重复截短，失败结果和短结果保持原样。
-- [ ] **8. 历史工具结果裁剪**　在生成摘要前缩短已进入上下文的长工具结果，重新估算输入，保留原文及历史请求记录。
+- [x] **8. 历史工具结果裁剪**　在生成摘要前缩短已进入上下文的长工具结果，重新估算输入，保留原文及历史请求记录。
 
-后续围绕记忆与请求重建展开。长对话和大文件结果都要能在预算内发出请求，并能追溯保留及省略了哪些信息。
+## 第五阶段　持久化与会话服务
 
-## 第五至第七阶段
+- [ ] **1. SQLite 持久化与跨进程恢复**　复用 `SessionDataService`，将会话头和有序事件写入 SQLite。启动新进程后按 ID 恢复会话，继续对话并核对请求历史。
+
+后续学习 SessionController、会话列表与标题、模型与 Preset 切换、分支和中断修复。分支的新增消息与原会话互不覆盖。
+
+## 第六至第七阶段
 
 | 阶段 | 主要学习内容 | 验收场景 |
 | --- | --- | --- |
-| 5. 持久化与会话服务 | 复用 `SessionDataService` 接入 SQLite，学习 SessionController、会话列表、标题、恢复、模型与 Preset 切换、分支和中断修复 | 退出进程后重新启动，恢复指定会话继续交谈。分支与原会话互不覆盖。 |
 | 6. 工程化与运行分析 | 超时、重试、限流、并发、模型降级、成本、Trace、提示词版本、密钥管理 | 沿一次真实请求定位失败步骤和成本。理解如何避免重试或重复提交带来的重复副作用。 |
 | 7. API 与 Web | 会话 API、实时通信、取消、工具展示、历史与多会话切换、部署 | Web 与终端复用同一个应用服务。用户可以新建会话、发送消息、查看工具执行、停止生成并恢复历史。 |

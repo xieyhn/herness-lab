@@ -11,7 +11,7 @@ export const readToolResult: ToolDefinition = {
 
   schema: {
     name: 'read_tool_result',
-    description: '读取当前会话的长工具结果。沿用 resultSeq，把上一页的 nextOffset 作为 offset。nextOffset 为 null 时已读完。',
+    description: '读取当前会话的长工具结果。沿用 resultSeq，重读被裁剪的本页用原 offset，翻页用 nextOffset。nextOffset 为 null 表示没有下一页。',
     parameters: z.toJSONSchema(inputSchema, { io: 'input' }),
   },
 

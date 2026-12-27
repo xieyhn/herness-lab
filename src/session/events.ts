@@ -1,3 +1,4 @@
+import type { JSONType } from 'zod'
 import type { ContextBudget } from '../llm/context-budget.ts'
 import type { LlmFailure } from '../llm/error.ts'
 import type { LlmConfig, LlmResult } from '../llm/types.ts'
@@ -42,6 +43,11 @@ export interface SessionEventMap {
   'request/prepared': StepPosition & RequestSettings & {
     firstIncludedTurn: number
     summarySeq: number | null
+  }
+
+  'compaction/prune': {
+    inputTokensBefore: number
+    replacements: { targetSeq: number, value: JSONType }[]
   }
 
   'compaction/prepared': RequestSettings & {

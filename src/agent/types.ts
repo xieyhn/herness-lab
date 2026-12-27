@@ -23,6 +23,8 @@ export interface AgentOptions extends ContextLimits, Partial<Pick<ModelSelection
     thresholdRatio: number
     // 至少保留近期原始记录 token 数，按 turn 为单位
     retainTokens: number
+    // 裁剪时首尾合计保留的正文字符数
+    pruneKeepChars?: number
   }
   toolResultPageChars?: number
 }

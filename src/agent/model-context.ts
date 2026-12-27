@@ -1,3 +1,4 @@
+import type { JSONType } from 'zod'
 import type { ContextLimits } from '../llm/context-budget.ts'
 import type { LlmConfig, ModelContext } from '../llm/types.ts'
 import type { ModelMessage, ToolResultBlock } from '../message/types.ts'
@@ -30,6 +31,21 @@ function readLatestSummary(
   }
 }
 
+interface PruneCandidate {
+  messageIndex: number
+  result: ToolResultBlock
+}
+
+function withToolValue(
+  result: ToolResultBlock,
+  value: JSONType,
+): ToolResultBlock {
+  return {
+    ...result,
+    outcome: { ok: true, value },
+  }
+}
+
 export function readContextHistory(
   events: readonly SessionEvent[],
   beforeSeq = Number.POSITIVE_INFINITY,
@@ -39,6 +55,8 @@ export function readContextHistory(
   let currentTurn = 0
 
   const messages: ModelMessage[] = []
+  const turnResults = new Map<number, PruneCandidate>()
+  const pruneCandidates = new Map<number, PruneCandidate>()
   const turnStarts = new Map<number, number>()
 
   for (const event of events) {
@@ -77,20 +95,48 @@ export function readContextHistory(
         const { result, preview } = event.data
 
         const visible: ToolResultBlock = preview
-          ? {
-              ...result,
-              outcome: {
-                ok: true,
-                value: preview,
-              },
-            }
+          ? withToolValue(result, preview)
           : result
+
+        turnResults.set(event.seq, {
+          messageIndex: messages.length,
+          result: visible,
+        })
 
         messages.push({
           role: 'tool',
           content: [visible],
         })
 
+        break
+      }
+
+      case 'turn/end': {
+        if (event.data.reason === 'completed') {
+          for (const [seq, candidate] of turnResults)
+            pruneCandidates.set(seq, candidate)
+        }
+
+        turnResults.clear()
+        break
+      }
+
+      case 'compaction/prune': {
+        for (const { targetSeq, value } of event.data.replacements) {
+          const target = pruneCandidates.get(targetSeq)
+
+          if (!target)
+            continue
+
+          const replacement = withToolValue(target.result, value)
+
+          messages[target.messageIndex] = {
+            role: 'tool',
+            content: [replacement],
+          }
+
+          pruneCandidates.delete(targetSeq)
+        }
         break
       }
     }
@@ -100,6 +146,7 @@ export function readContextHistory(
     systemPrompt,
     messages,
     turnStarts,
+    pruneCandidates,
     summary,
   }
 }
