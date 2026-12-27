@@ -1,24 +1,39 @@
-import { restoreRequestContext } from './agent/model-context.ts'
 import { bootProfile } from './bootstrap/boot.ts'
+import { createReadDependenciesTool } from './tools/read-dependencies.ts'
+import { readToolResult } from './tools/read-tool-result.ts'
 
 async function main() {
   const ctx = await bootProfile('web')
 
   try {
+    const url = new URL('../node_modules/eslint/package.json', import.meta.url)
+    const dependencies = createReadDependenciesTool(url)
+
+    ctx.tools.register({
+      ...dependencies,
+      schema: {
+        ...dependencies.schema,
+        name: 'read_eslint_dependencies',
+        description: '读取已安装的 ESLint 包自身的依赖分组。',
+      },
+    })
+
+    ctx.tools.register(readToolResult)
+
     const { agent } = await ctx.agents.create({
-      sessionId: 'auto-compaction',
+      sessionId: 'long-tool-result',
       agentOptions: {
         provider: 'deepseek-official',
         model: 'deepseek-flash',
-        contextLimitTokens: 1500,
+        contextLimitTokens: 1200,
         headroomTokens: 128,
         maxTokens: 256,
-        maxStepsPerTurn: 2,
-        isToolVisible: name => name === 'read_package_dependencies',
-        autoCompaction: {
-          thresholdRatio: 0.6,
-          retainTokens: 256,
-        },
+        maxStepsPerTurn: 4,
+        toolResultPageChars: 256,
+        isToolVisible: name => [
+          'read_eslint_dependencies',
+          'read_tool_result',
+        ].includes(name),
       },
     })
 
@@ -28,53 +43,34 @@ async function main() {
       failure = error
     })
 
+    agent.ctx.on('session/event', (_, event) => {
+      if (event.type === 'tool/call')
+        console.log('调用', event.data.call.name, event.data.call.input)
+
+      if (event.type === 'tool/result' && event.data.preview) {
+        const { totalChars, nextOffset } = event.data.preview
+
+        console.log('原始字符数', totalChars, '下一页起点', nextOffset)
+      }
+
+      if (event.type === 'request/prepared')
+        console.log('本步估算输入', event.data.budget.estimatedInputTokens)
+    })
+
     agent.ctx.on('agent/assistant-stream', ({ text }) => {
       process.stdout.write(text)
     })
 
-    async function ask(text: string) {
-      agent.send(text)
-      await agent.whenIdle()
-      console.log()
+    agent.send(
+      '请读取 ESLint 自身的 devDependencies，查找 chai 的版本声明。若首屏没有，请用 read_tool_result 继续读，找到后只回答版本。',
+    )
 
-      if (failure)
-        throw failure
-    }
+    await agent.whenIdle()
 
-    const notes = '例会记录已归档。'.repeat(80)
-    const recent = '已完成需求核对。'.repeat(25)
+    console.log()
 
-    await ask(`项目代号是海棠，只允许用 pnpm。只回答“收到”。\n${notes}`)
-
-    await ask(`当前任务编号是 TASK-42。只回答“收到”。\n${recent}`)
-
-    await ask('请用工具读取 devDependencies，回答项目代号和 typescript 版本声明。')
-
-    const events = await agent.session.readEvents()
-
-    for (const event of events) {
-      if (event.type === 'compaction/prepared')
-        console.log('压缩至第', event.data.throughTurn, '轮', event.data.trigger)
-
-      if (event.type === 'compaction/result')
-        console.log('压缩结果', event.data.status)
-
-      if (event.type === 'request/failed')
-        console.log('请求失败', event.data.requestSeq, event.data.failure.kind)
-
-      if (event.type !== 'request/prepared')
-        continue
-
-      const { turn, step, summarySeq, firstIncludedTurn, budget } = event.data
-      const { messages } = restoreRequestContext(events, event)
-
-      console.log(`[${turn}.${step}]`, {
-        input: budget.estimatedInputTokens,
-        summarySeq,
-        firstIncludedTurn,
-        roles: messages.map(message => message.role),
-      })
-    }
+    if (failure)
+      throw failure
   }
   finally {
     await ctx.fiber.dispose()

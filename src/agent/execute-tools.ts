@@ -4,13 +4,15 @@ import type { StepTools } from '../tools/types.ts'
 import type { TurnContext } from './types.ts'
 import pLimit from 'p-limit'
 import { ZodError } from 'zod'
+import { readToolResult } from '../tools/read-tool-result.ts'
+import { prepareToolResult, readResultPage } from './tool-result.ts'
 
 async function executeOne(
-  signal: AbortSignal,
+  context: TurnContext,
   call: ToolCallBlock,
   stepTools: StepTools,
 ): Promise<ToolResultBlock['outcome']> {
-  if (signal.aborted)
+  if (context.signal.aborted)
     return { ok: false, error: '用户已停止生成，本次调用未执行。' }
 
   const tool = stepTools.resolve(call.name)
@@ -19,7 +21,13 @@ async function executeOne(
     return { ok: false, error: '本次请求未提供该工具，或该工具已不可用。' }
 
   try {
-    const value = await tool.execute(call.input)
+    const value = await tool.execute(call.input, {
+      readResultPage: (seq, offset) => readResultPage(
+        context.agent.session,
+        seq,
+        offset,
+      ),
+    })
 
     return { ok: true, value }
   }
@@ -79,7 +87,7 @@ export async function executeToolCalls(
         data: { ...position, call },
       })
 
-      const outcome = await executeOne(context.signal, call, stepTools)
+      const outcome = await executeOne(context, call, stepTools)
 
       completed[index] = {
         type: 'tool-result',
@@ -89,13 +97,28 @@ export async function executeToolCalls(
 
       while (true) {
         const result = completed[nextResultIndex]
+        const completedCall = group[nextResultIndex]
 
-        if (!result)
+        if (!result || !completedCall)
           break
+
+        const reader = readToolResult.schema.name
+
+        const canPage = completedCall.name !== reader
+          && stepTools.resolve(reader) !== undefined
+
+        const pageSize = canPage
+          ? options.toolResultPageChars
+          : undefined
+
+        const data = prepareToolResult(result, session.seq, pageSize)
 
         session.append({
           type: 'tool/result',
-          data: { ...position, result },
+          data: {
+            ...position,
+            ...data,
+          },
         })
 
         nextResultIndex += 1

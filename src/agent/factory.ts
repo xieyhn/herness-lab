@@ -69,13 +69,16 @@ export function createAgentFactory(loopCtx: Context) {
         throw new RangeError(`${key} 必须是正安全整数`)
     }
 
-    const { headroomTokens, maxTokens } = agentOptions
+    const { headroomTokens, maxTokens, toolResultPageChars } = agentOptions
 
     if (!Number.isSafeInteger(headroomTokens) || headroomTokens < 0)
       throw new RangeError('headroomTokens 必须是非负安全整数')
 
     if (maxTokens !== undefined && (!Number.isSafeInteger(maxTokens) || maxTokens < 1))
       throw new RangeError('maxTokens 必须是正安全整数')
+
+    if (toolResultPageChars !== undefined && (!Number.isSafeInteger(toolResultPageChars) || toolResultPageChars < 1))
+      throw new RangeError('toolResultPageChars 必须是正安全整数')
 
     if (agentOptions.autoCompaction) {
       const { thresholdRatio, retainTokens } = agentOptions.autoCompaction

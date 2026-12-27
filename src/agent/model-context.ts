@@ -1,6 +1,6 @@
 import type { ContextLimits } from '../llm/context-budget.ts'
 import type { LlmConfig, ModelContext } from '../llm/types.ts'
-import type { ModelMessage } from '../message/types.ts'
+import type { ModelMessage, ToolResultBlock } from '../message/types.ts'
 import type { SessionEvent, SessionEventOf } from '../session/events.ts'
 import { measureContextBudget } from '../llm/context-budget.ts'
 
@@ -73,12 +73,26 @@ export function readContextHistory(
         break
       }
 
-      case 'tool/result':
+      case 'tool/result': {
+        const { result, preview } = event.data
+
+        const visible: ToolResultBlock = preview
+          ? {
+              ...result,
+              outcome: {
+                ok: true,
+                value: preview,
+              },
+            }
+          : result
+
         messages.push({
           role: 'tool',
-          content: [event.data.result],
+          content: [visible],
         })
+
         break
+      }
     }
   }
 

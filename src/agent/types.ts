@@ -24,6 +24,7 @@ export interface AgentOptions extends ContextLimits, Partial<Pick<ModelSelection
     // 至少保留近期原始记录 token 数，按 turn 为单位
     retainTokens: number
   }
+  toolResultPageChars?: number
 }
 
 export type MaintenanceTask<T> = (signal: AbortSignal) => Promise<T>

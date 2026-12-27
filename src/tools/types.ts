@@ -9,7 +9,19 @@ export interface ToolSchema {
 export interface ToolDefinition {
   schema: ToolSchema
   parallelSafe?: boolean
-  execute: (input: unknown) => Promise<JSONType>
+  execute: (input: unknown, context: ToolExecutionContext) => Promise<JSONType>
+}
+
+export interface ToolResultPage extends Record<string, JSONType> {
+  resultSeq: number
+  offset: number
+  nextOffset: number | null
+  totalChars: number
+  text: string
+}
+
+export interface ToolExecutionContext {
+  readResultPage: (resultSeq: number, offset: number) => Promise<ToolResultPage>
 }
 
 export type ToolFilter = (name: string) => boolean

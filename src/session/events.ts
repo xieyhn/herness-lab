@@ -3,6 +3,7 @@ import type { LlmFailure } from '../llm/error.ts'
 import type { LlmConfig, LlmResult } from '../llm/types.ts'
 import type { ModelMessage, TextBlock, ToolCallBlock, ToolResultBlock } from '../message/types.ts'
 import type { UserMessage } from '../message/user-message.ts'
+import type { ToolResultPage } from '../tools/types.ts'
 import type { InboxSplice, ModelSelection } from './types.ts'
 
 export interface TurnPosition {
@@ -68,7 +69,7 @@ export interface SessionEventMap {
   'assistant/message': AssistantMessage
 
   'tool/call': StepPosition & { call: ToolCallBlock }
-  'tool/result': StepPosition & { result: ToolResultBlock }
+  'tool/result': StepPosition & { result: ToolResultBlock, preview?: ToolResultPage }
 
   'step/end': StepPosition
 
