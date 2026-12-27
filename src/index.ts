@@ -1,49 +1,24 @@
-import { restoreRequestContext } from './agent/model-context.ts'
+import { randomUUID } from 'node:crypto'
 import { bootProfile } from './bootstrap/boot.ts'
-import { createReadDependenciesTool } from './tools/read-dependencies.ts'
-import { readToolResult } from './tools/read-tool-result.ts'
 
 async function main() {
+  const resumeSessionId = process.argv[2]
   const ctx = await bootProfile('web')
 
   try {
-    const url = new URL('../node_modules/eslint/package.json', import.meta.url)
-    const dependencies = createReadDependenciesTool(url)
+    const { agent } = resumeSessionId
+      ? await ctx.agents.resume({ resumeSessionId })
+      : await ctx.agents.create({
+          sessionId: randomUUID(),
+          agentOptions: {
+            provider: 'deepseek-official',
+            model: 'deepseek-flash',
+          },
+        })
 
-    ctx.tools.register({
-      ...dependencies,
-      schema: {
-        ...dependencies.schema,
-        name: 'read_eslint_dependencies',
-        description: '读取已安装的 ESLint 包自身的依赖分组。',
-      },
-    })
-
-    ctx.tools.register(readToolResult)
-
-    const { agent } = await ctx.agents.create({
-      sessionId: 'prune-history',
-      agentOptions: {
-        provider: 'deepseek-official',
-        model: 'deepseek-flash',
-        contextLimitTokens: 1500,
-        headroomTokens: 128,
-        maxTokens: 256,
-
-        toolResultPageChars: 256,
-
-        autoCompaction: {
-          thresholdRatio: 0.5,
-          retainTokens: 16,
-          pruneKeepChars: 48,
-        },
-
-        isToolVisible: name => [
-          'read_eslint_dependencies',
-          'read_tool_result',
-        ].includes(name),
-      },
-    })
+    console.log('会话 ID', agent.sessionId)
+    console.log('已有轮次', ctx.agents.turnBoundaryOf(agent.session).lastTurn)
+    console.log('当前模型', agent.model.current()?.model)
 
     let failure: unknown
 
@@ -55,39 +30,18 @@ async function main() {
       process.stdout.write(text)
     })
 
-    for (const question of [
-      '请读取 ESLint 自身的 devDependencies，查找 chai 的版本声明。若首屏没有，请用 read_tool_result 继续读，找到后只回答版本。',
-      '刚才查到的版本声明是什么？直接回答，不调用工具。',
-    ]) {
-      agent.send(question)
-      await agent.whenIdle()
-      console.log()
+    agent.send(resumeSessionId
+      ? '之前告诉你的项目代号是什么？只回答代号。'
+      : '项目代号是海棠，请记住。只回答收到。')
 
-      if (failure)
-        throw failure
-    }
+    await agent.whenIdle()
 
-    const events = await agent.session.readEvents()
+    console.log()
 
-    for (const event of events) {
-      if (event.type === 'compaction/prune')
-        console.log('裁剪前', event.data.inputTokensBefore, '裁剪条数', event.data.replacements.length)
+    if (failure)
+      throw failure
 
-      if (event.type === 'compaction/prepared')
-        console.log('准备摘要', event.data.trigger)
-
-      if (event.type !== 'request/prepared')
-        continue
-
-      const { turn, step, budget } = event.data
-      const { messages } = restoreRequestContext(events, event)
-
-      const toolChars = messages
-        .filter(message => message.role === 'tool')
-        .map(message => JSON.stringify(message.content).length)
-
-      console.log(`T${turn} S${step}`, '输入估算', budget.estimatedInputTokens, '工具消息长度', toolChars)
-    }
+    console.log('继续会话', `pnpm start ${agent.sessionId}`)
   }
   finally {
     await ctx.fiber.dispose()

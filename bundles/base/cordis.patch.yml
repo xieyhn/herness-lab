@@ -1,6 +1,6 @@
 - insert:
     - id: session-data
-      name: ./src/plugins/memory-session-data.ts
+      name: ./src/plugins/sqlite-session-data.ts
 
     - id: session
       name: ./src/plugins/session-store.ts
