@@ -1,4 +1,3 @@
-import { compactHistory } from './agent/compact-history.ts'
 import { restoreRequestContext } from './agent/model-context.ts'
 import { bootProfile } from './bootstrap/boot.ts'
 
@@ -7,13 +6,19 @@ async function main() {
 
   try {
     const { agent } = await ctx.agents.create({
-      sessionId: 'manual-compaction',
+      sessionId: 'auto-compaction',
       agentOptions: {
         provider: 'deepseek-official',
         model: 'deepseek-flash',
+        contextLimitTokens: 1500,
+        headroomTokens: 128,
         maxTokens: 256,
-        maxStepsPerTurn: 1,
-        isToolVisible: () => false,
+        maxStepsPerTurn: 2,
+        isToolVisible: name => name === 'read_package_dependencies',
+        autoCompaction: {
+          thresholdRatio: 0.6,
+          retainTokens: 256,
+        },
       },
     })
 
@@ -36,35 +41,38 @@ async function main() {
         throw failure
     }
 
-    const notes = '例会记录已归档。'.repeat(100)
+    const notes = '例会记录已归档。'.repeat(80)
+    const recent = '已完成需求核对。'.repeat(25)
 
     await ask(`项目代号是海棠，只允许用 pnpm。只回答“收到”。\n${notes}`)
 
-    const result = await compactHistory(agent)
+    await ask(`当前任务编号是 TASK-42。只回答“收到”。\n${recent}`)
 
-    if (result?.status === 'failed')
-      throw result.error
-
-    if (result?.status !== 'applied')
-      throw new Error(`未应用摘要，原因是 ${result?.status ?? '没有新消息'}`)
-
-    console.log('摘要用量', result.usage.totalTokens)
-    console.log(result.message.content[0]?.text)
-
-    await ask('之前的项目代号是什么？允许使用哪个包管理器？')
+    await ask('请用工具读取 devDependencies，回答项目代号和 typescript 版本声明。')
 
     const events = await agent.session.readEvents()
 
     for (const event of events) {
+      if (event.type === 'compaction/prepared')
+        console.log('压缩至第', event.data.throughTurn, '轮', event.data.trigger)
+
+      if (event.type === 'compaction/result')
+        console.log('压缩结果', event.data.status)
+
+      if (event.type === 'request/failed')
+        console.log('请求失败', event.data.requestSeq, event.data.failure.kind)
+
       if (event.type !== 'request/prepared')
         continue
 
+      const { turn, step, summarySeq, firstIncludedTurn, budget } = event.data
       const { messages } = restoreRequestContext(events, event)
-      const hasNotes = JSON.stringify(messages).includes(notes)
 
-      console.log(`第 ${event.data.turn} 轮`, {
-        summarySeq: event.data.summarySeq,
-        hasNotes,
+      console.log(`[${turn}.${step}]`, {
+        input: budget.estimatedInputTokens,
+        summarySeq,
+        firstIncludedTurn,
+        roles: messages.map(message => message.role),
       })
     }
   }

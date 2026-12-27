@@ -1,6 +1,7 @@
 import type { LlmConfig, LlmResult, ModelContext } from '../llm/types.ts'
-import type { SummaryDecision, UserModelMessage } from '../session/events.ts'
-import type { Agent } from './types.ts'
+import type { SessionEvent, SessionEventMap, SummaryDecision, UserModelMessage } from '../session/events.ts'
+import type { ContextHistory } from './model-context.ts'
+import type { Agent, TurnContext } from './types.ts'
 import { estimateListTokens, measureContextBudget } from '../llm/context-budget.ts'
 import { readContextHistory } from './model-context.ts'
 import { sendPreparedRequest } from './request.ts'
@@ -43,78 +44,205 @@ function selectSummary(
   return { status: 'applied', message }
 }
 
+function collectHistoryMessages(
+  history: ContextHistory,
+  throughTurn = Number.POSITIVE_INFINITY,
+) {
+  let end = history.messages.length
+
+  for (const [turn, start] of history.turnStarts) {
+    if (turn > throughTurn) {
+      end = start
+      break
+    }
+  }
+
+  const messages = history.messages.slice(0, end)
+
+  if (history.summary)
+    messages.unshift(history.summary.message)
+
+  return messages
+}
+
+function findLastTurnToCompact(
+  history: ContextHistory,
+  retainTokens: number,
+) {
+  const turns = Array.from(history.turnStarts).reverse()
+
+  let retained = 0
+  let end = history.messages.length
+
+  for (const [turn, start] of turns) {
+    if (retained >= retainTokens)
+      return turn
+
+    retained += estimateListTokens(history.messages.slice(start, end))
+
+    end = start
+  }
+}
+
+type CompactionTarget = Pick<SessionEventMap['compaction/prepared'], 'trigger' | 'throughTurn'>
+
+async function runCompaction(
+  { agent, signal }: Pick<TurnContext, 'agent' | 'signal'>,
+  history: ContextHistory,
+  requestConfig: LlmConfig,
+  target: CompactionTarget,
+) {
+  const { session } = agent
+
+  const source = collectHistoryMessages(history, target.throughTurn)
+
+  const modelContext: ModelContext = {
+    systemPrompt: history.systemPrompt,
+    messages: [...source, instruction],
+  }
+
+  const config: LlmConfig = {
+    ...requestConfig,
+    tools: [],
+  }
+
+  const budget = measureContextBudget(
+    modelContext,
+    config,
+    agent.options,
+  )
+
+  const prepared = session.append({
+    type: 'compaction/prepared',
+    data: {
+      ...target,
+      instruction,
+      config,
+      budget,
+    },
+  })
+
+  let result: LlmResult
+
+  try {
+    result = await sendPreparedRequest(
+      { agent, signal },
+      prepared,
+      modelContext,
+    )
+  }
+  catch (error) {
+    signal.throwIfAborted()
+    return { status: 'failed' as const, error }
+  }
+
+  signal.throwIfAborted()
+
+  const decision = selectSummary(result, source)
+
+  const recorded = session.append({
+    type: 'compaction/result',
+    data: {
+      requestSeq: prepared.seq,
+      usage: result.usage,
+      ...decision,
+    },
+  })
+
+  return recorded.data
+}
+
 export function compactHistory(agent: Agent) {
   return agent.runMaintenance(async (signal) => {
-    const { session } = agent
-    const events = await session.readEvents()
+    const events = await agent.session.readEvents()
 
     signal.throwIfAborted()
 
     const lastRequest = events.findLast(event => event.type === 'request/prepared')
-    const { systemPrompt, messages, summary } = readContextHistory(events)
+    const history = readContextHistory(events)
 
-    if (!lastRequest || !messages.length)
+    if (!lastRequest || !history.messages.length)
       return null
 
-    const source = summary
-      ? [summary.message, ...messages]
-      : messages
-
-    const modelContext: ModelContext = {
-      systemPrompt,
-      messages: [...source, instruction],
-    }
-
-    const config: LlmConfig = {
-      ...lastRequest.data.config,
-      tools: [],
-    }
-
-    const budget = measureContextBudget(
-      modelContext,
-      config,
-      agent.options,
+    return runCompaction(
+      { agent, signal },
+      history,
+      lastRequest.data.config,
+      {
+        trigger: { kind: 'manual' },
+        throughTurn: agent.ctx.agents.turnBoundaryOf(agent.session).lastTurn,
+      },
     )
-
-    const throughTurn = agent.ctx.agents.turnBoundaryOf(session).lastTurn
-
-    const prepared = session.append({
-      type: 'compaction/prepared',
-      data: {
-        throughTurn,
-        instruction,
-        config,
-        budget,
-      },
-    })
-
-    let result: LlmResult
-
-    try {
-      result = await sendPreparedRequest(
-        { agent, signal },
-        prepared,
-        modelContext,
-      )
-    }
-    catch (error) {
-      signal.throwIfAborted()
-      return { status: 'failed' as const, error }
-    }
-
-    signal.throwIfAborted()
-
-    const decision = selectSummary(result, source)
-
-    const recorded = session.append({
-      type: 'compaction/result',
-      data: {
-        requestSeq: prepared.seq,
-        usage: result.usage,
-        ...decision,
-      },
-    })
-
-    return recorded.data
   })
+}
+
+export async function compactIfNeeded(
+  context: TurnContext,
+  events: readonly SessionEvent[],
+  config: LlmConfig,
+) {
+  const { agent, signal } = context
+  const policy = agent.options.autoCompaction
+  const history = readContextHistory(events)
+
+  if (!policy || history.turnStarts.size < 2)
+    return history
+
+  const latestTurnOrCompaction = events.findLast((event) => {
+    return event.type === 'turn/start' || event.type === 'compaction/prepared'
+  })
+
+  if (latestTurnOrCompaction?.type !== 'turn/start')
+    return history
+
+  const { systemPrompt } = history
+
+  const full = {
+    systemPrompt,
+    messages: collectHistoryMessages(history),
+  }
+
+  const budget = measureContextBudget(full, config, agent.options)
+
+  const thresholdTokens = Math.min(
+    Math.floor(budget.contextLimitTokens * policy.thresholdRatio),
+    budget.inputBudgetTokens,
+  )
+
+  if (budget.estimatedInputTokens < thresholdTokens)
+    return history
+
+  const currentStart = history.turnStarts.get(latestTurnOrCompaction.data.turn)
+
+  if (currentStart === undefined)
+    throw new Error('找不到当前轮的消息起点')
+
+  const current = {
+    systemPrompt,
+    messages: history.messages.slice(currentStart),
+  }
+
+  if (measureContextBudget(current, config, agent.options).remainingInputTokens < 0)
+    return history
+
+  const throughTurn = findLastTurnToCompact(history, policy.retainTokens)
+
+  if (throughTurn === undefined)
+    return history
+
+  const result = await runCompaction(context, history, config, {
+    throughTurn,
+    trigger: {
+      kind: 'pressure',
+      inputTokens: budget.estimatedInputTokens,
+      thresholdTokens,
+    },
+  })
+
+  signal.throwIfAborted()
+
+  if (result.status !== 'applied')
+    return history
+
+  return readContextHistory(await agent.session.readEvents())
 }

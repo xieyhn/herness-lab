@@ -2,7 +2,7 @@ import type { UserMessage } from '../message/user-message.ts'
 import type { SessionEventMap, StepPosition } from '../session/events.ts'
 import type { TurnContext } from './types.ts'
 import { executeToolCalls } from './execute-tools.ts'
-import { generateStepReply } from './request.ts'
+import { generateStepReply } from './step-reply.ts'
 
 async function runStep(
   context: TurnContext,

@@ -44,6 +44,14 @@ export interface SessionEventMap {
   }
 
   'compaction/prepared': RequestSettings & {
+    trigger:
+      | { kind: 'manual' }
+      | {
+        kind: 'pressure'
+        inputTokens: number
+        thresholdTokens: number
+      }
+
     throughTurn: number
     instruction: UserModelMessage
   }

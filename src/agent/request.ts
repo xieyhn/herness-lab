@@ -1,9 +1,7 @@
 import type { ModelContext } from '../llm/types.ts'
-import type { SessionEventMap, SessionEventOf, StepPosition } from '../session/events.ts'
-import type { ModelSelection } from '../session/types.ts'
+import type { SessionEventMap, SessionEventOf } from '../session/events.ts'
 import type { TurnContext } from './types.ts'
 import { LlmError } from '../llm/error.ts'
-import { prepareModelContext } from './model-context.ts'
 
 function describeFailure(error: unknown): SessionEventMap['request/failed']['failure'] {
   if (error instanceof LlmError)
@@ -60,48 +58,4 @@ export async function sendPreparedRequest(
 
     throw error
   }
-}
-
-export async function generateStepReply(
-  context: TurnContext,
-  position: StepPosition,
-  selection: ModelSelection,
-  onTextDelta: (text: string) => void,
-) {
-  const { agent, signal } = context
-  const { session } = agent
-  const history = await session.readEvents()
-
-  signal.throwIfAborted()
-
-  const lastRequest = history.findLast(event => event.type === 'request/prepared')
-  const maxTokens = agent.options.maxTokens ?? lastRequest?.data.config.maxTokens ?? 256
-  const stepTools = agent.ctx.tools.captureForStep(agent.options.isToolVisible)
-
-  const config = {
-    provider: selection.provider,
-    model: selection.model,
-    maxTokens,
-    tools: stepTools.schemas,
-  }
-
-  const { modelContext, ...contextInfo } = prepareModelContext(history, config, agent.options)
-
-  const prepared = session.append({
-    type: 'request/prepared',
-    data: {
-      ...position,
-      ...contextInfo,
-      config,
-    },
-  })
-
-  const result = await sendPreparedRequest(
-    context,
-    prepared,
-    modelContext,
-    onTextDelta,
-  )
-
-  return { result, stepTools }
 }

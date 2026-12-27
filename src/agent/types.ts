@@ -18,6 +18,12 @@ export interface AgentOptions extends ContextLimits, Partial<Pick<ModelSelection
   maxStepsPerTurn: number
   maxParallelToolCalls: number
   reasoningEffort?: ModelSelection['reasoningEffort']
+  autoCompaction?: {
+    // 触发自动压缩占用的窗口大小比例
+    thresholdRatio: number
+    // 至少保留近期原始记录 token 数，按 turn 为单位
+    retainTokens: number
+  }
 }
 
 export type MaintenanceTask<T> = (signal: AbortSignal) => Promise<T>

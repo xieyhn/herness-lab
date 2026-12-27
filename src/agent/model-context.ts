@@ -4,12 +4,39 @@ import type { ModelMessage } from '../message/types.ts'
 import type { SessionEvent, SessionEventOf } from '../session/events.ts'
 import { measureContextBudget } from '../llm/context-budget.ts'
 
+function readLatestSummary(
+  events: readonly SessionEvent[],
+  beforeSeq: number,
+) {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]
+
+    if (!event || event.seq >= beforeSeq)
+      continue
+
+    if (event.type !== 'compaction/result' || event.data.status !== 'applied')
+      continue
+
+    const prepared = events.find(item => item.seq === event.data.requestSeq)
+
+    if (prepared?.type !== 'compaction/prepared')
+      throw new Error(`找不到摘要 #${event.seq} 对应的压缩请求`)
+
+    return {
+      seq: event.seq,
+      message: event.data.message,
+      throughTurn: prepared.data.throughTurn,
+    }
+  }
+}
+
 export function readContextHistory(
   events: readonly SessionEvent[],
   beforeSeq = Number.POSITIVE_INFINITY,
 ) {
   let systemPrompt = ''
-  let summary: { seq: number, message: ModelMessage } | undefined
+  const summary = readLatestSummary(events, beforeSeq)
+  let currentTurn = 0
 
   const messages: ModelMessage[] = []
   const turnStarts = new Map<number, number>()
@@ -17,6 +44,12 @@ export function readContextHistory(
   for (const event of events) {
     if (event.seq >= beforeSeq)
       break
+
+    if (event.type === 'turn/start')
+      currentTurn = event.data.turn
+
+    if (summary && currentTurn <= summary.throughTurn && event.type !== 'system/message')
+      continue
 
     switch (event.type) {
       case 'turn/start':
@@ -46,18 +79,6 @@ export function readContextHistory(
           content: [event.data.result],
         })
         break
-
-      case 'compaction/result': {
-        if (event.data.status === 'applied') {
-          summary = {
-            seq: event.seq,
-            message: event.data.message,
-          }
-
-          messages.length = 0
-          turnStarts.clear()
-        }
-      }
     }
   }
 
@@ -69,8 +90,10 @@ export function readContextHistory(
   }
 }
 
+export type ContextHistory = ReturnType<typeof readContextHistory>
+
 function buildModelContext(
-  history: ReturnType<typeof readContextHistory>,
+  history: ContextHistory,
   firstIncludedTurn: number,
   summarySeq: number | null,
 ): ModelContext {
@@ -95,11 +118,10 @@ function buildModelContext(
 }
 
 export function prepareModelContext(
-  events: readonly SessionEvent[],
+  history: ContextHistory,
   config: LlmConfig,
   limits: ContextLimits,
 ) {
-  const history = readContextHistory(events)
   const turns = Array.from(history.turnStarts.keys())
   const currentTurn = turns.pop()
 
