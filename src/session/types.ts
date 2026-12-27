@@ -42,7 +42,14 @@ export interface SessionData {
   close: () => Promise<void>
 }
 
+export interface SessionListEntry extends Pick<SessionHeader, 'id' | 'createdAt'> {
+  blank: boolean
+  lastPromptAt: number | null
+}
+
 export interface SessionDataService {
+  list: () => SessionListEntry[]
+
   create: (id: string, meta?: SessionHeaderMeta) => Promise<SessionData>
 
   open: (id: string) => Promise<SessionData>

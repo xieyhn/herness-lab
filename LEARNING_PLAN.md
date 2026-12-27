@@ -4,16 +4,16 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第五阶段第 1 课「SQLite 持久化与跨进程恢复」已完成。新进程可以按会话 ID 恢复模型选择与对话历史。下一课是第五阶段第 2 课「SessionController 与会话列表」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
+**当前进度**　第五阶段第 2 课「SessionController 与会话列表」已完成。会话只使用 SQLite 持久化，按最近一次用户提问与创建时间的较晚者倒序展示，选中后按需恢复 Agent。下一课是第五阶段第 3 课「会话标题与自动命名」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
 
-**近期验收**　启动后先列出已有会话，按最近一次用户提问时间与创建时间的较晚者倒序排列。查看列表不启动 Agent，也不追加事件。在终端按编号选择一条记录继续对话，或新建会话。已启动的 Agent 可以复用。
+**近期验收**　用首条有效用户消息生成临时标题，再独立请求模型生成短标题。标题生成不阻塞正常回答，失败时仍有可读的临时标题。手动改名优先于自动命名，重启后列表能显示最新标题，改名不影响排序或主对话上下文。
 
 ## 已完成的基础
 
 | 能力 | 已验证的行为 | 主要代码 |
 | --- | --- | --- |
 | 应用启动 | 读取 Profile 和 YAML 补丁，启动 Cordis，检查插件和依赖 | [bootProfile](./src/bootstrap/boot.ts)、[配置](./src/bootstrap/profile.ts)、[补丁](./src/bootstrap/patches.ts)、[启动检查](./src/bootstrap/audit.ts) |
-| 会话与历史 | 会话服务统一管理事件序号、写入权和中断修复。当前 Profile 使用 SQLite，内存插件可独立替换 | [Session](./src/session/session.ts)、[事件定义](./src/session/events.ts)、[派生状态](./src/session/projection.ts)、[中断修复](./src/session/repair.ts)、[会话数据服务](./src/session/data.ts)、[内存存储](./src/plugins/memory-session-data.ts)、[SQLite 存储](./src/session/sqlite.ts) |
+| 会话与历史 | 会话服务统一管理事件序号、写入权和中断修复。SQLite 是唯一的会话存储 | [Session](./src/session/session.ts)、[事件定义](./src/session/events.ts)、[派生状态](./src/session/projection.ts)、[中断修复](./src/session/repair.ts)、[会话数据服务](./src/session/data.ts)、[SQLite 存储](./src/session/sqlite.ts) |
 | 消息与模型选择 | 消息入队、领取、归还和恢复，记录模型选择 | [用户消息](./src/message/user-message.ts)、[Inbox](./src/agent/inbox.ts)、[模型选择](./src/agent/model.ts) |
 | Agent 启动 | 注册工厂、创建和恢复实例、装配局部插件、处理启动取消 | [插件入口](./src/plugins/agent-loop.ts)、[注册表](./src/plugins/agent.ts)、[工厂](./src/agent/factory.ts)、[启动取消](./src/agent/startup.ts) |
 | 运行时 | 管理维护任务、作用域、事件分发和资源回收 | [运行时](./src/agent/runtime.ts)、[作用域](./src/agent/scope.ts)、[事件](./src/agent/events.ts)、[生命周期](./src/agent/lifecycle.ts) |
@@ -22,7 +22,7 @@
 | 上下文构建 | 取最新的系统提示词，按顺序组装用户和助手消息，排除仍在 Inbox 排队的内容 | [消息类型](./src/message/types.ts)、[会话事件](./src/session/events.ts)、[上下文构建](./src/agent/model-context.ts) |
 | 消息驱动 | 按 Turn 和 Step 消费队列，在 `step/start` 确认领取，失败时归还尚未确认的消息 | [运行时](./src/agent/runtime.ts)、[轮次执行](./src/agent/turn.ts)、[Inbox](./src/agent/inbox.ts)、[事件通知](./src/agent/events.ts) |
 | 一轮完整执行 | 记录有效请求参数，通过事件序号还原上下文、关联失败记录，恢复会话时沿用上次的输出上限 | [请求准备](./src/agent/step-reply.ts)、[事件定义](./src/session/events.ts)、[上下文构建](./src/agent/model-context.ts)、[调用错误](./src/llm/error.ts) |
-| 多轮对话 | 会话 A 的追问携带上一轮的用户消息和助手回答，会话 B 的相同追问只包含自己的输入 | [模型上下文](./src/agent/model-context.ts)、[会话存储](./src/plugins/memory-session-data.ts) |
+| 多轮对话 | 会话 A 的追问携带上一轮的用户消息和助手回答，会话 B 的相同追问只包含自己的输入 | [模型上下文](./src/agent/model-context.ts)、[会话存储](./src/session/sqlite.ts) |
 | Provider 流式文本 | 从 SSE 事件提取正文增量，用同一条流的最终消息获取完整文本、结束原因和 Token 用量，识别异常断流 | [流式事件类型](./src/llm/types.ts)、[DeepSeek 适配器](./src/llm/deepseek.ts)、[LLM 服务](./src/plugins/llm.ts) |
 | Agent 实时输出 | 按 Agent、Turn 和 Step 分发正文增量，隔离不同会话，最终文本和用量随助手回答写入一次 | [事件通知](./src/agent/events.ts)、[轮次上下文](./src/agent/types.ts)、[模型请求](./src/agent/request.ts)、[轮次执行](./src/agent/turn.ts) |
 | 停止生成 | 中止当前请求，保留非空正文和待处理消息，区分取消、超时和异常断流，取消期间的新输入可以唤醒下一轮 | [运行时](./src/agent/runtime.ts)、[轮次执行](./src/agent/turn.ts)、[模型请求](./src/agent/request.ts)、[助手消息](./src/session/events.ts) |
@@ -42,8 +42,9 @@
 | 长工具结果预览与按需读取 | 本地模拟模型调用，读取一次 ESLint 依赖后从第二页找到 chai 的版本声明。原文、预览及工具调用 ID 均可核对。并发完成顺序不影响取回位置，更改页长恢复会话后仍按原页长续读。短结果、失败结果及续读返回的页面不再分页 | [结果分页](./src/agent/tool-result.ts)、[工具执行](./src/agent/execute-tools.ts)、[续读工具](./src/tools/read-tool-result.ts)、[事件定义](./src/session/events.ts) |
 | 历史工具结果裁剪 | 本地模拟模型响应，第二轮开始前缩短两页工具结果，估算输入从 786 降至 651 个 Token。阈值为 750 时跳过摘要，降到 600 时按 651 触发摘要。摘要失败仍保留裁剪效果。恢复会话后可还原两次请求并重读原页 | [裁剪计划](./src/agent/tool-result.ts)、[历史还原](./src/agent/model-context.ts)、[自动压缩](./src/agent/compact-history.ts)、[事件定义](./src/session/events.ts) |
 | SQLite 持久化与跨进程恢复 | 使用临时 SQLite 数据库和模拟模型响应，在两个独立进程中完成两轮对话。第二次启动只传 ID，模型选择只记录一次，21 条事件序号从 0 到 20。批量写入失败会回滚，内存序号不前进。新会话不带入旧历史 | [存储接口](./src/session/types.ts)、[会话数据服务](./src/session/data.ts)、[SQLite 存储](./src/session/sqlite.ts)、[存储插件](./src/plugins/sqlite-session-data.ts)、[装配配置](./bundles/base/cordis.patch.yml) |
+| SessionController 与会话列表 | 在临时 SQLite 数据库中验证列表查询不启动 Agent、不补写事件。按编号恢复后能查看历史并从第 3 轮继续提问。并发打开同一会话复用一个 Agent，空会话使用默认模型，已有模型选择优先 | [列表查询](./src/session/sqlite.ts)、[会话管理](./src/plugins/session-controller.ts)、[终端选择](./src/terminal/select-session.ts)、[连续对话](./src/terminal/chat.ts) |
 
-当前入口通过 `web` Profile 将会话写入 `.harness-lab/sessions.sqlite`。`pnpm start` 创建会话并告知项目代号，`pnpm start <会话ID>` 在新进程中恢复并追问。两次运行都会请求真实模型。
+当前入口通过 `web` Profile 将会话写入 `.harness-lab/sessions.sqlite`。`pnpm start` 列出会话，按编号继续、输入 `0` 新建或 `q` 退出。`pnpm start <会话ID>` 直接打开指定会话。查看列表与 `/history` 不调用模型，发送消息时请求真实模型。
 
 ### 从现有代码接着学
 
@@ -72,6 +73,7 @@
 23. [executeToolCalls](./src/agent/execute-tools.ts) 在按顺序写入 `tool/result` 前调用 [prepareToolResult](./src/agent/tool-result.ts)。[readContextHistory](./src/agent/model-context.ts) 优先使用事件中保存的 `preview`。[read_tool_result](./src/tools/read-tool-result.ts) 通过 [ToolExecutionContext](./src/tools/types.ts) 按当前会话的 `resultSeq` 和 `offset` 续读原文。
 24. [readContextHistory](./src/agent/model-context.ts) 在 `turn/end` 的原因为 `completed` 时收集候选结果。[planToolPruning](./src/agent/tool-result.ts) 只缩短有实际收益的成功结果。[compactIfNeeded](./src/agent/compact-history.ts) 把替换内容写入 `compaction/prune` 并重新估算输入。回放时 `targetSeq` 定位要替换的页面事件，`resultSeq` 与 `offset` 仍指向原文。
 25. [Agent 工厂](./src/agent/factory.ts) 通过 `sessionData.create()` 或 `open()` 获取会话。[createSessionDataService](./src/session/data.ts) 在写入前校验序号，[SQLite 存储](./src/session/sqlite.ts) 提交事务后才更新内存历史。恢复时按 `seq` 读取事件，再由[中断修复](./src/session/repair.ts)和[会话登记服务](./src/plugins/session-store.ts)分别补齐未结束的轮次与恢复标记。
+26. [SessionController.list](./src/plugins/session-controller.ts) 将 [SQLite](./src/session/sqlite.ts) 返回的会话信息与 Agent 当前状态合并。列表不调用 `open()`。[终端选择器](./src/terminal/select-session.ts) 使用展示时的编号查找会话，`resolveAgent()` 复用进行中的恢复任务或已有实例，按需恢复后交给 [runTerminalChat](./src/terminal/chat.ts)。
 
 ## 一次请求的完整流程
 
@@ -130,9 +132,10 @@
 ## 第五阶段　持久化与会话服务
 
 - [x] **1. SQLite 持久化与跨进程恢复**　复用 `SessionDataService`，将会话头和有序事件写入 SQLite。启动新进程后按 ID 恢复会话，继续对话并核对请求历史。
-- [ ] **2. SessionController 与会话列表**　从存储只读查询会话，结合运行时状态排序展示。复用已启动的 Agent，按需恢复选中的会话，在终端继续对话。
+- [x] **2. SessionController 与会话列表**　从存储只读查询会话，结合运行时状态排序展示。复用已启动的 Agent，按需恢复选中的会话，在终端继续对话。
+- [ ] **3. 会话标题与自动命名**　从首条有效用户消息生成临时标题，通过独立模型请求自动命名，支持手动改名。将标题事件写入 SQLite，在会话列表中读取最新标题。
 
-后续学习会话标题、模型与 Preset 切换、分支和中断修复。分支的新增消息与原会话互不覆盖。
+后续学习模型与 Preset 切换、分支和中断修复。分支的新增消息与原会话互不覆盖。
 
 ## 第六至第七阶段
 

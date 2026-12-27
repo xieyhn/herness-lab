@@ -12,6 +12,7 @@ const fiberStateNames = {
 
 const requiredStartupIds = new Set([
   'agent-loop',
+  'session-controller',
 ])
 
 type FiberStateName = (typeof fiberStateNames)[FiberState]

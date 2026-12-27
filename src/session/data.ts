@@ -15,6 +15,7 @@ export interface SessionRecord {
 }
 
 export interface SessionStorage {
+  list: SessionDataService['list']
   create: (header: SessionHeader) => void
   load: (id: string) => SessionRecord | undefined
   append: (id: string, batch: readonly SessionEvent[]) => void
@@ -72,6 +73,8 @@ export function createSessionDataService(storage: SessionStorage): SessionDataSe
   }
 
   return {
+    list: () => storage.list(),
+
     async create(id, meta) {
       const header: SessionHeader = {
         ...meta,
