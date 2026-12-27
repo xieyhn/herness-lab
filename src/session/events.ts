@@ -27,6 +27,7 @@ export interface SessionEventMap {
   'system/message': { content: string }
   'user/message': UserMessage
   'request/prepared': StepPosition & {
+    firstIncludedTurn: number
     config: LlmConfig
     budget: ContextBudget
   }

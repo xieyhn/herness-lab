@@ -1,9 +1,8 @@
 import type { SessionEventMap, StepPosition } from '../session/events.ts'
 import type { ModelSelection } from '../session/types.ts'
 import type { TurnContext } from './types.ts'
-import { measureContextBudget } from '../llm/context-budget.ts'
 import { LlmError } from '../llm/error.ts'
-import { buildModelContext } from './model-context.ts'
+import { prepareModelContext } from './model-context.ts'
 
 function describeFailure(error: unknown): SessionEventMap['request/failed']['failure'] {
   if (error instanceof LlmError)
@@ -36,14 +35,16 @@ export async function generateStepReply(
     maxTokens,
     tools: stepTools.schemas,
   }
-  const modelContext = buildModelContext(history)
-  const budget = measureContextBudget(modelContext, config, agent.options)
-
+  const { firstIncludedTurn, modelContext, budget } = prepareModelContext(history, config, agent.options)
   const prepared = session.append({
     type: 'request/prepared',
-    data: { ...position, config, budget },
+    data: {
+      ...position,
+      firstIncludedTurn,
+      config,
+      budget,
+    },
   })
-
   const timeout = AbortSignal.timeout(30_000)
   const requestSignal = AbortSignal.any([signal, timeout])
 

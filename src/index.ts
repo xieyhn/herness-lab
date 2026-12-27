@@ -1,3 +1,4 @@
+import { restoreRequestContext } from './agent/model-context.ts'
 import { bootProfile } from './bootstrap/boot.ts'
 
 async function main() {
@@ -5,37 +6,16 @@ async function main() {
 
   try {
     const { agent } = await ctx.agents.create({
-      sessionId: 'context-budget',
+      sessionId: 'trim-history',
       agentOptions: {
         provider: 'deepseek-official',
         model: 'deepseek-flash',
-        contextLimitTokens: 400,
+        contextLimitTokens: 1200,
         headroomTokens: 128,
         maxTokens: 256,
         maxStepsPerTurn: 2,
         isToolVisible: name => name === 'read_package_dependencies',
       },
-    })
-
-    agent.ctx.on('session/event', (_, event) => {
-      if (event.type === 'request/prepared') {
-        const { turn, step, config, budget } = event.data
-
-        console.log(`\n[${turn}.${step}] 预留输出 ${config.maxTokens}`, budget)
-      }
-
-      if (event.type === 'assistant/message' && event.data.usage) {
-        const { totalTokens, outputTokens } = event.data.usage
-
-        console.log(`\n实际输入 ${totalTokens - outputTokens}，输出 ${outputTokens}`)
-      }
-
-      if (event.type === 'request/failed')
-        console.log('请求失败', event.data.failure.kind)
-    })
-
-    agent.ctx.on('agent/assistant-stream', ({ text }) => {
-      process.stdout.write(text)
     })
 
     let failure: unknown
@@ -44,12 +24,38 @@ async function main() {
       failure = error
     })
 
-    agent.send('请用工具读取 devDependencies，只回答 typescript 的版本声明。')
+    async function ask(text: string) {
+      agent.send(text)
+      await agent.whenIdle()
 
-    await agent.whenIdle()
+      if (failure)
+        throw failure
+    }
 
-    if (failure)
-      throw failure
+    const notes = '旧的项目记录。'.repeat(120)
+
+    await ask(`阅读以下记录，只回答“收到”。\n${notes}`)
+
+    await ask('请用工具读取 devDependencies，只回答 typescript 的版本声明。')
+
+    const events = await agent.session.readEvents()
+
+    for (const event of events) {
+      if (event.type !== 'request/prepared')
+        continue
+
+      const { turn, step, firstIncludedTurn, budget } = event.data
+      const { systemPrompt, messages } = restoreRequestContext(events, event)
+
+      console.log(`[${turn}.${step}]`, {
+        firstIncludedTurn,
+        remaining: budget.remainingInputTokens,
+        hasSystemPrompt: Boolean(systemPrompt),
+        roles: messages.map(message => message.role),
+      })
+    }
+
+    console.log('Session 用户消息数', events.filter(e => e.type === 'user/message').length)
   }
   finally {
     await ctx.fiber.dispose()

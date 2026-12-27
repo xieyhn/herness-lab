@@ -4,9 +4,9 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第四阶段第 3 课「Token 统计与上下文预算管理」已完成。Agent 在每个 Step 估算输入，记录预算并在发送前拦截超限请求。下一课是第四阶段第 4 课「按 Turn 裁剪历史消息」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
+**当前进度**　第四阶段第 4 课「按 Turn 裁剪历史消息」已完成。Agent 在预算内选择最近的连续轮次，记录起始轮次，按请求序号还原当时的输入。下一课是第四阶段第 5 课「手动压缩会话历史」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
 
-**近期验收**　在工具结果进入下一步后，若输入超限，按整轮移除最早的历史消息，保留当前轮的全部 Step、最新系统提示词和本步工具声明。记录每次请求保留的起始轮次，能用完整的 Session 还原裁剪前后的两次请求。只剩当前轮仍超限时继续在本地拦截。
+**近期验收**　在 Agent 空闲时调用模型，将已结束的对话整理成更短的摘要。新请求携带摘要和后续消息，保留原始 Session，能还原压缩前后的请求。摘要请求单独计算预算和用量，生成失败、内容截断或没有缩短时保留原上下文。
 
 ## 已完成的基础
 
@@ -36,17 +36,18 @@
 | 动态系统提示词与项目环境信息 | 本地模拟模型响应时，三次请求只写入两条系统提示词。用请求序号还原的内容与 SDK 请求体一致。工具执行后切换文件，下一步使用新路径。恢复会话后相同内容不会重复写入 | [系统提示词服务](./src/plugins/system-prompt.ts)、[Agent 配置](./src/agent/types.ts)、[轮次执行](./src/agent/turn.ts)、[上下文构建](./src/agent/model-context.ts) |
 | 工具可见性与动态工具选择范围 | 本地模拟模型响应，核对每步工具声明与 SDK 请求一致。隐藏时不发送工具字段，开放后可读取真实依赖。请求期间新增的工具到下一步才可用，撤销、卸载或同名替换会阻止尚未启动的调用。历史结果保留，不同 Agent 的过滤规则相互独立 | [工具集合](./src/tools/types.ts)、[工具服务](./src/plugins/tools.ts)、[请求准备](./src/agent/request.ts)、[工具执行](./src/agent/execute-tools.ts) |
 | Token 统计与上下文预算管理 | 本地模拟流式响应并读取项目依赖，工具结果回传后估算输入从 217 增至 334。输入预算恰好够用时发送，少 1 个 Token 时拦截。失败记录能关联到本步预算，响应中的实际输入用量计入缓存读写 | [预算估算](./src/llm/context-budget.ts)、[配置校验](./src/agent/factory.ts)、[请求准备](./src/agent/request.ts)、[事件定义](./src/session/events.ts) |
+| 按 Turn 裁剪历史消息 | 本地模拟流式响应并读取项目依赖。第二轮第一步剩余 50 个 Token，工具结果回传后保留全部历史会超出 68 个，裁掉第一轮后剩余 482 个。工具调用和结果成对保留，系统提示词仍生效。旧请求可还原，当前轮单独超限时被拦截，下一轮可继续 | [历史选择与还原](./src/agent/model-context.ts)、[模型请求](./src/agent/request.ts)、[事件定义](./src/session/events.ts) |
 
-当前入口通过 `web` Profile 加载插件，请求读取 TypeScript 版本声明。上下文上限为 400，扣除 256 个输出 Token 和 128 个余量后，输入预算只有 16，第一步会在本地停止。调高上限后运行 `pnpm start` 可能产生真实模型用量，本轮最多发出两次请求。内存存储只支持同一进程中的会话恢复。
+当前入口通过 `web` Profile 加载插件，让同一 Agent 先阅读一段较长的项目记录，再用工具查询 TypeScript 版本。终端按请求显示首个保留轮次、剩余预算、系统提示词是否存在及消息角色。`pnpm start` 会产生真实模型用量，两轮最多四次请求。内存存储只支持同一进程中的会话恢复。
 
 ### 从现有代码接着学
 
 1. 从 [入口](./src/index.ts) 跟到 `bootProfile('web')`，观察 Cordis 如何加载 [基础插件配置](./bundles/base/cordis.patch.yml)，注册 LLM 服务和 DeepSeek 适配器。
 2. 在 [工厂](./src/agent/factory.ts) 中沿 `startAgent → initializeAgent` 阅读。先取得会话写入权、重建历史，再建立运行时。Session 已可写时执行 `setup`，同步 `commit` 完成后才登记并通知 Agent 创建。
 3. 通过 [生命周期](./src/agent/lifecycle.ts) 理解正常关闭和启动失败如何共享清理顺序。对照 [Agent 类型](./src/agent/types.ts) 和 [会话事件表](./src/session/events.ts) 理解公开接口与事件数据的关系。
-4. 从[运行时](./src/agent/runtime.ts)的 `send → driveInbox` 跟到[轮次执行](./src/agent/turn.ts)的 `runTurn → runStep`。对照 [Inbox](./src/agent/inbox.ts) 和 [buildModelContext](./src/agent/model-context.ts)，观察消息何时离开队列、确认领取并写入 `user/message`。
+4. 从[运行时](./src/agent/runtime.ts)的 `send → driveInbox` 跟到[轮次执行](./src/agent/turn.ts)的 `runTurn → runStep`。对照 [Inbox](./src/agent/inbox.ts) 和 [readContextHistory](./src/agent/model-context.ts)，观察消息何时离开队列、确认领取并写入 `user/message`。
 5. [模型选择](./src/agent/model.ts) 优先使用会话记录，其次使用创建 Agent 时传入的 Provider 和模型。[LLM 服务](./src/plugins/llm.ts) 按 Provider 找到[适配器](./src/llm/deepseek.ts)。从 `toDeepSeekRequest()` 看发送的字段，从 `toLlmResult()` 和 `toTokenUsage()` 看响应如何转换为应用结果。
-6. [generateStepReply](./src/agent/request.ts) 记录 `request/prepared`。在同一 Session 内，用它的 `seq` 作为 [buildModelContext](./src/agent/model-context.ts) 的截止位置，通过 `request/failed` 的 `data.requestSeq` 关联调用失败。对照适配器传给 SDK 的 `body.messages` 检查实际请求。
+6. [generateStepReply](./src/agent/request.ts) 将起始轮次、配置和预算写入 `request/prepared`。将同一会话的事件和这条请求记录传给 [restoreRequestContext](./src/agent/model-context.ts)，对照适配器传给 SDK 的 `body.messages` 检查实际请求。通过 `request/failed` 的 `data.requestSeq` 关联调用失败。
 7. 在 [DeepSeek 适配器](./src/llm/deepseek.ts) 中，`readTextDelta()` 提取正文，`stream.finalMessage()` 提供完整响应。[LLM 服务](./src/plugins/llm.ts) 的 `generate()` 消费 `stream()`，通过回调传递正文增量，从 `finish` 取得完整结果。
 8. 对照 [AgentEvents.assistantDelta](./src/agent/events.ts) 与 [runStep](./src/agent/turn.ts)，观察实时事件如何通过目标对象过滤监听器，以及助手回答何时写入 Session。
 9. 从 [stopGeneration](./src/agent/runtime.ts) 跟到 [runStep](./src/agent/turn.ts) 的取消处理。已分发的非空正文写入 `assistant/message`，用量为 `null`。若新输入在旧请求结束前到达，`wakeRequested` 会让运行时在收尾后重新检查 Inbox。
@@ -54,18 +55,19 @@
 11. [注册插件](./src/plugins/tool-read-dependencies.ts) 使用 `ctx.baseUrl` 指定项目文件地址，调用 [createReadDependenciesTool](./src/tools/read-dependencies.ts) 创建工具。调用方只选择 `section`，工具先校验参数，再读取文件并返回所选分组。
 12. 在 [ToolsService](./src/plugins/tools.ts) 中，`register()` 保存工具描述、并发声明与执行函数。注册随 Cordis 插件卸载而释放。
 13. [模型请求](./src/agent/request.ts) 把工具描述写入 `request/prepared.config.tools` 并复用这份配置。[适配器](./src/llm/deepseek.ts) 把 `parameters` 转为 `input_schema`，将响应中的 `tool_use` 转为 `tool-call`。[轮次执行](./src/agent/turn.ts) 写入完整的 `assistant/message`。
-14. [runStep](./src/agent/turn.ts) 保存助手消息后调用 [executeToolCalls](./src/agent/execute-tools.ts)，每个调用对应一条 `tool/call` 和一条 `tool/result`。[buildModelContext](./src/agent/model-context.ts) 从助手消息取调用，从结果事件取返回值。[toDeepSeekMessages](./src/llm/deepseek.ts) 将多份结果和后续追问合并为一条 `user` 消息。
+14. [runStep](./src/agent/turn.ts) 保存助手消息后调用 [executeToolCalls](./src/agent/execute-tools.ts)，每个调用对应一条 `tool/call` 和一条 `tool/result`。[readContextHistory](./src/agent/model-context.ts) 从助手消息取调用，从结果事件取返回值。[toDeepSeekMessages](./src/llm/deepseek.ts) 将多份结果和后续追问合并为一条 `user` 消息。
 15. [runTurn](./src/agent/turn.ts) 第一步领取 `next-turn`，后续步骤领取 `next-step`。工具调用或排队的补充输入都能触发下一步。先判断是否还需要继续，再检查 [maxStepsPerTurn](./src/agent/factory.ts)，避免最后一步正常答完却误报达到上限。
 16. [ToolsService](./src/plugins/tools.ts) 保存工具的 `parallelSafe` 声明。[groupToolCalls](./src/agent/execute-tools.ts) 将连续允许并发的调用放在同一组，其余调用各自独占一组。`executeToolCalls` 按组顺序执行，组内有空位就启动下一个调用，`nextResultIndex` 控制结果写入顺序。停止后仍会为跳过的调用记录 `tool/call` 和取消结果。
-17. [SystemPromptService.build](./src/plugins/system-prompt.ts) 从 YAML 读取角色指令，结合项目目录名、运行环境和当前 Agent 的 `getActiveFile()` 生成完整提示词。[runStep](./src/agent/turn.ts) 对照上一条 `system/message` 决定是否写入。[buildModelContext](./src/agent/model-context.ts) 只取请求序号之前的最新提示词，核对时查看 [DeepSeek 适配器](./src/llm/deepseek.ts) 的 `body.system`。
+17. [SystemPromptService.build](./src/plugins/system-prompt.ts) 从 YAML 读取角色指令，结合项目目录名、运行环境和当前 Agent 的 `getActiveFile()` 生成完整提示词。[runStep](./src/agent/turn.ts) 对照上一条 `system/message` 决定是否写入。[readContextHistory](./src/agent/model-context.ts) 只取请求序号之前的最新提示词，核对时查看 [DeepSeek 适配器](./src/llm/deepseek.ts) 的 `body.system`。
 18. [generateStepReply](./src/agent/request.ts) 将当前 Agent 的 `isToolVisible` 交给 [captureForStep](./src/plugins/tools.ts)。`stepTools.schemas` 随请求配置写入 Session，`stepTools.resolve()` 留在内存中，供[分组和实际执行](./src/agent/execute-tools.ts)时核对声明、当前可见性与注册对象。
 19. [measureContextBudget](./src/llm/context-budget.ts) 分别估算系统提示词、消息和本步工具声明的用量。[generateStepReply](./src/agent/request.ts) 将配置和预算一起写入 `request/prepared`，剩余输入预算为负时通过 `requestSeq` 关联失败原因。请求成功后，从 [TokenUsage](./src/llm/types.ts) 的 `totalTokens` 扣除 `outputTokens` 得到实际输入用量。
+20. [readContextHistory](./src/agent/model-context.ts) 记录每个 `turn/start` 对应的消息下标。`prepareModelContext` 先保留当前轮，再逐轮尝试加入更早的消息。`restoreRequestContext` 使用请求的 `seq` 和 `firstIncludedTurn` 还原当时的上下文，不重新选择轮次。
 
 ## 一次请求的完整流程
 
 ```text
 用户输入 → Inbox → 开始 Turn → 领取消息 → 确定模型和系统提示词
-  → 开始 Step 并确认领取 → 记录本步输入 → 组装上下文与工具声明 → 估算预算 → 记录配置和预算
+  → 开始 Step 并确认领取 → 记录本步输入 → 收集系统提示词与工具声明 → 按预算选择历史轮次 → 记录范围、配置和预算
   → 超限时记录失败并结束本轮，预算充足时请求模型
       ├─ 用户停止 → 保留已分发的非空正文 → 结束 Step 和 Turn → 等待后续输入或处理新的唤醒请求
       ├─ 调用失败 → 记录失败原因 → 结束 Step 和 Turn
@@ -109,9 +111,10 @@
 - [x] **1. 动态系统提示词与项目环境信息**　每步读取当前环境，按内容变化记录完整提示词，按请求序号还原历史。
 - [x] **2. 工具可见性与动态工具选择范围**　按 Agent 和当前任务决定每步向模型声明的工具，在执行前核对工具仍然可用。
 - [x] **3. Token 统计与上下文预算管理**　估算本步输入，预留输出与余量，超预算时停止发送，正常返回后核对实际用量。
-- [ ] **4. 按 Turn 裁剪历史消息**　按预算保留最近的连续轮次，保护当前轮的工具调用和结果。保留完整 Session，按记录的起始轮次和请求序号还原输入。
+- [x] **4. 按 Turn 裁剪历史消息**　按预算保留最近的连续轮次，保护当前轮的工具调用和结果。保留完整 Session，按记录的起始轮次和请求序号还原输入。
+- [ ] **5. 手动压缩会话历史**　在空闲时通过 LLM Service 生成摘要，记录覆盖范围与用量。后续请求将摘要纳入预算，保留系统提示词及新消息，验证原始历史和旧请求仍可还原。
 
-后续围绕历史压缩、长工具结果、记忆与请求重建展开。长对话和大文件结果都要能在预算内发出请求，并能追溯保留及省略了哪些信息。
+后续围绕自动压缩、长工具结果、记忆与请求重建展开。长对话和大文件结果都要能在预算内发出请求，并能追溯保留及省略了哪些信息。
 
 ## 第五至第七阶段
 
