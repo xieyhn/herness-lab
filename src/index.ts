@@ -1,3 +1,4 @@
+import { compactHistory } from './agent/compact-history.ts'
 import { restoreRequestContext } from './agent/model-context.ts'
 import { bootProfile } from './bootstrap/boot.ts'
 
@@ -6,15 +7,13 @@ async function main() {
 
   try {
     const { agent } = await ctx.agents.create({
-      sessionId: 'trim-history',
+      sessionId: 'manual-compaction',
       agentOptions: {
         provider: 'deepseek-official',
         model: 'deepseek-flash',
-        contextLimitTokens: 1200,
-        headroomTokens: 128,
         maxTokens: 256,
-        maxStepsPerTurn: 2,
-        isToolVisible: name => name === 'read_package_dependencies',
+        maxStepsPerTurn: 1,
+        isToolVisible: () => false,
       },
     })
 
@@ -24,19 +23,35 @@ async function main() {
       failure = error
     })
 
+    agent.ctx.on('agent/assistant-stream', ({ text }) => {
+      process.stdout.write(text)
+    })
+
     async function ask(text: string) {
       agent.send(text)
       await agent.whenIdle()
+      console.log()
 
       if (failure)
         throw failure
     }
 
-    const notes = '旧的项目记录。'.repeat(120)
+    const notes = '例会记录已归档。'.repeat(100)
 
-    await ask(`阅读以下记录，只回答“收到”。\n${notes}`)
+    await ask(`项目代号是海棠，只允许用 pnpm。只回答“收到”。\n${notes}`)
 
-    await ask('请用工具读取 devDependencies，只回答 typescript 的版本声明。')
+    const result = await compactHistory(agent)
+
+    if (result?.status === 'failed')
+      throw result.error
+
+    if (result?.status !== 'applied')
+      throw new Error(`未应用摘要，原因是 ${result?.status ?? '没有新消息'}`)
+
+    console.log('摘要用量', result.usage.totalTokens)
+    console.log(result.message.content[0]?.text)
+
+    await ask('之前的项目代号是什么？允许使用哪个包管理器？')
 
     const events = await agent.session.readEvents()
 
@@ -44,18 +59,14 @@ async function main() {
       if (event.type !== 'request/prepared')
         continue
 
-      const { turn, step, firstIncludedTurn, budget } = event.data
-      const { systemPrompt, messages } = restoreRequestContext(events, event)
+      const { messages } = restoreRequestContext(events, event)
+      const hasNotes = JSON.stringify(messages).includes(notes)
 
-      console.log(`[${turn}.${step}]`, {
-        firstIncludedTurn,
-        remaining: budget.remainingInputTokens,
-        hasSystemPrompt: Boolean(systemPrompt),
-        roles: messages.map(message => message.role),
+      console.log(`第 ${event.data.turn} 轮`, {
+        summarySeq: event.data.summarySeq,
+        hasNotes,
       })
     }
-
-    console.log('Session 用户消息数', events.filter(e => e.type === 'user/message').length)
   }
   finally {
     await ctx.fiber.dispose()

@@ -4,11 +4,13 @@ import type { ModelMessage } from '../message/types.ts'
 import type { SessionEvent, SessionEventOf } from '../session/events.ts'
 import { measureContextBudget } from '../llm/context-budget.ts'
 
-function readContextHistory(
+export function readContextHistory(
   events: readonly SessionEvent[],
   beforeSeq = Number.POSITIVE_INFINITY,
 ) {
   let systemPrompt = ''
+  let summary: { seq: number, message: ModelMessage } | undefined
+
   const messages: ModelMessage[] = []
   const turnStarts = new Map<number, number>()
 
@@ -44,24 +46,51 @@ function readContextHistory(
           content: [event.data.result],
         })
         break
+
+      case 'compaction/result': {
+        if (event.data.status === 'applied') {
+          summary = {
+            seq: event.seq,
+            message: event.data.message,
+          }
+
+          messages.length = 0
+          turnStarts.clear()
+        }
+      }
     }
   }
 
-  return { systemPrompt, messages, turnStarts }
+  return {
+    systemPrompt,
+    messages,
+    turnStarts,
+    summary,
+  }
 }
 
 function buildModelContext(
   history: ReturnType<typeof readContextHistory>,
   firstIncludedTurn: number,
+  summarySeq: number | null,
 ): ModelContext {
   const start = history.turnStarts.get(firstIncludedTurn)
 
   if (start === undefined)
     throw new Error(`找不到第 ${firstIncludedTurn} 轮的起点`)
 
+  const messages = history.messages.slice(start)
+
+  if (summarySeq !== null) {
+    if (history.summary?.seq !== summarySeq)
+      throw new Error(`找不到对应的历史摘要 #${summarySeq}`)
+
+    messages.unshift(history.summary.message)
+  }
+
   return {
     systemPrompt: history.systemPrompt,
-    messages: history.messages.slice(start),
+    messages,
   }
 }
 
@@ -77,20 +106,35 @@ export function prepareModelContext(
   if (currentTurn === undefined)
     throw new Error('准备模型请求前需要先开始一轮对话')
 
-  function measureFrom(firstIncludedTurn: number) {
-    const modelContext = buildModelContext(history, firstIncludedTurn)
+  function measureFrom(
+    firstIncludedTurn: number,
+    summarySeq: number | null,
+  ) {
+    const modelContext = buildModelContext(
+      history,
+      firstIncludedTurn,
+      summarySeq,
+    )
     const budget = measureContextBudget(modelContext, config, limits)
 
-    return { firstIncludedTurn, modelContext, budget }
+    return {
+      firstIncludedTurn,
+      summarySeq,
+      modelContext,
+      budget,
+    }
   }
 
-  let selected = measureFrom(currentTurn)
+  let selected = measureFrom(currentTurn, history.summary?.seq ?? null)
+
+  if (selected.budget.remainingInputTokens < 0 && selected.summarySeq !== null)
+    selected = measureFrom(currentTurn, null)
 
   if (selected.budget.remainingInputTokens < 0)
     return selected
 
   for (const turn of turns.reverse()) {
-    const candidate = measureFrom(turn)
+    const candidate = measureFrom(turn, selected.summarySeq)
 
     if (candidate.budget.remainingInputTokens < 0)
       break
@@ -106,6 +150,7 @@ export function restoreRequestContext(
   request: SessionEventOf<'request/prepared'>,
 ) {
   const history = readContextHistory(events, request.seq)
+  const { firstIncludedTurn, summarySeq } = request.data
 
-  return buildModelContext(history, request.data.firstIncludedTurn)
+  return buildModelContext(history, firstIncludedTurn, summarySeq)
 }

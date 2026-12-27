@@ -16,7 +16,7 @@ function estimateTextTokens(text: string) {
   return Math.ceil(tokenTenths / 10)
 }
 
-function estimateListTokens(items: readonly unknown[]) {
+export function estimateListTokens(items: readonly unknown[]) {
   if (!items.length)
     return 0
 

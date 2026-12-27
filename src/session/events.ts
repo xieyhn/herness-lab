@@ -1,7 +1,7 @@
 import type { ContextBudget } from '../llm/context-budget.ts'
 import type { LlmFailure } from '../llm/error.ts'
 import type { LlmConfig, LlmResult } from '../llm/types.ts'
-import type { TextBlock, ToolCallBlock, ToolResultBlock } from '../message/types.ts'
+import type { ModelMessage, TextBlock, ToolCallBlock, ToolResultBlock } from '../message/types.ts'
 import type { UserMessage } from '../message/user-message.ts'
 import type { InboxSplice, ModelSelection } from './types.ts'
 
@@ -17,6 +17,17 @@ type AssistantMessage
   = | LlmResult
     | { content: TextBlock[], finishReason: 'aborted', usage: null }
 
+interface RequestSettings {
+  config: LlmConfig
+  budget: ContextBudget
+}
+
+export type UserModelMessage = Extract<ModelMessage, { role: 'user' }>
+
+export type SummaryDecision
+  = | { status: 'applied', message: UserModelMessage }
+    | { status: 'incomplete' | 'not-shorter' }
+
 export interface SessionEventMap {
   'agent/inbox/spliced': InboxSplice
   'model/selection': ModelSelection
@@ -26,11 +37,22 @@ export interface SessionEventMap {
 
   'system/message': { content: string }
   'user/message': UserMessage
-  'request/prepared': StepPosition & {
+
+  'request/prepared': StepPosition & RequestSettings & {
     firstIncludedTurn: number
-    config: LlmConfig
-    budget: ContextBudget
+    summarySeq: number | null
   }
+
+  'compaction/prepared': RequestSettings & {
+    throughTurn: number
+    instruction: UserModelMessage
+  }
+
+  'compaction/result': SummaryDecision & {
+    requestSeq: number
+    usage: LlmResult['usage']
+  }
+
   'request/failed': {
     requestSeq: number
     failure: Readonly<LlmFailure | { kind: 'timeout' | 'unknown' }>
