@@ -1,16 +1,30 @@
+import { APICallError } from 'ai'
 import { runProjectAgent } from './project-agent.ts'
 
 async function main() {
   const result = await runProjectAgent(
-    '当前项目的 devDependencies 中是否声明了 typescript？版本声明是什么？',
+    '请查出 devDependencies 中 typescript 的版本声明，并确认项目有没有 typecheck 脚本。',
     process.cwd(),
   )
 
-  console.log(result.messages.map(message => message.role))
+  for (const message of result.messages) {
+    if (message.role !== 'tool')
+      continue
+
+    for (const part of message.content) {
+      if (part.type === 'tool-result')
+        console.log(part.toolCallId, part.toolName, part.output.type)
+    }
+  }
+
   console.log(result.reason, result.steps, result.text)
 }
 
-main().catch(() => {
-  console.error('Agent 运行失败')
+main().catch((error: unknown) => {
+  if (APICallError.isInstance(error))
+    console.error('模型请求失败', error.statusCode)
+  else
+    console.error('Agent 运行失败')
+
   process.exitCode = 1
 })
