@@ -4,9 +4,9 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第五阶段第 3 课「会话标题与自动命名」已完成。会话只使用 SQLite 持久化，支持后台自动命名和手动改名。下一课是第五阶段第 4 课「会话级模型切换」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
+**当前进度**　第五阶段第 4 课「会话级模型切换」已完成。模型选择随会话写入 SQLite，每个 Step 使用独立的请求配置。下一课是第五阶段第 5 课「会话 Preset 选择与锁定」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
 
-**近期验收**　通过 `/model` 查看当前 Provider 的可选模型并为本会话切换模型。命令本身不调用模型，重启后保留选择，新会话仍用配置默认值。下一个 Step 使用选中的模型，保留对话历史。仅当本次模型与上一次主请求不同，才在输入后为模型补充切换提示。
+**近期验收**　通过 `/preset` 查看或选择 `standard` 和 `chat`。选择决定系统提示词、是否提供项目环境和工具范围。首个使用已记录预设的 Turn 开始后锁定，重启后保持选择与锁定状态，`/model` 仍可用。未记录预设的历史会话在空闲时仍可选择。
 
 ## 已完成的基础
 
@@ -44,8 +44,9 @@
 | SQLite 持久化与跨进程恢复 | 使用临时 SQLite 数据库和模拟模型响应，在两个独立进程中完成两轮对话。第二次启动只传 ID，模型选择只记录一次，21 条事件序号从 0 到 20。批量写入失败会回滚，内存序号不前进。新会话不带入旧历史 | [存储接口](./src/session/types.ts)、[会话数据服务](./src/session/data.ts)、[SQLite 存储](./src/session/sqlite.ts)、[存储插件](./src/plugins/sqlite-session-data.ts)、[装配配置](./bundles/base/cordis.patch.yml) |
 | SessionController 与会话列表 | 在临时 SQLite 数据库中验证列表查询不启动 Agent、不补写事件。按编号恢复后能查看历史并从第 3 轮继续提问。并发打开同一会话复用一个 Agent，空会话使用默认模型，已有模型选择优先 | [列表查询](./src/session/sqlite.ts)、[会话管理](./src/plugins/session-controller.ts)、[终端选择](./src/terminal/select-session.ts)、[连续对话](./src/terminal/chat.ts) |
 | 会话标题与自动命名 | 使用临时 SQLite 数据库和模拟模型响应，确认后台命名不阻塞回答，失败或截断保留临时标题，迟到的结果不覆盖手动改名。重启后列表显示最新标题，排序和主对话不受改名影响 | [标题生成](./src/agent/session-title.ts)、[请求发送](./src/agent/request.ts)、[手动改名](./src/plugins/session-controller.ts)、[列表查询](./src/session/sqlite.ts)、[终端选择](./src/terminal/select-session.ts) |
+| 会话级模型切换 | 使用临时 SQLite 数据库和模拟模型响应，切换后先退出，再用新进程恢复，下一次主请求使用 Pro 并保留 Flash 历史。来回切换但未提问时不加提示。无效选择不写入，手动压缩使用当前模型，新会话沿用配置默认值 | [Provider 目录](./src/plugins/llm.ts)、[模型选择](./src/agent/model.ts)、[会话管理](./src/plugins/session-controller.ts)、[轮次执行](./src/agent/turn.ts)、[手动压缩](./src/agent/compact-history.ts)、[终端](./src/terminal/chat.ts) |
 
-当前入口通过 `web` Profile 将会话写入 `.harness-lab/sessions.sqlite`。`pnpm start` 列出会话，按编号继续、输入 `0` 新建或 `q` 退出。`pnpm start <会话ID>` 直接打开指定会话。查看列表、`/history` 和 `/rename 新标题` 不调用模型。发送消息时请求真实模型，首条有效提问还可能触发一次独立的标题请求。
+当前入口通过 `web` Profile 将会话写入 `.harness-lab/sessions.sqlite`。`pnpm start` 列出会话，按编号继续、输入 `0` 新建或 `q` 退出。`pnpm start <会话ID>` 直接打开指定会话。`/model` 查看可选模型，`/model 模型名` 只切换当前会话。查看列表、`/history`、`/rename 新标题` 和模型命令均不调用模型。发送消息时请求真实模型，首条有效提问还可能触发一次独立的标题请求。
 
 ### 从现有代码接着学
 
@@ -76,6 +77,7 @@
 25. [Agent 工厂](./src/agent/factory.ts) 通过 `sessionData.create()` 或 `open()` 获取会话。[createSessionDataService](./src/session/data.ts) 在写入前校验序号，[SQLite 存储](./src/session/sqlite.ts) 提交事务后才更新内存历史。恢复时按 `seq` 读取事件，再由[中断修复](./src/session/repair.ts)和[会话登记服务](./src/plugins/session-store.ts)分别补齐未结束的轮次与恢复标记。
 26. [SessionController.list](./src/plugins/session-controller.ts) 将 [SQLite](./src/session/sqlite.ts) 返回的会话信息与 Agent 当前状态合并。列表不调用 `open()`。[终端选择器](./src/terminal/select-session.ts) 使用展示时的编号查找会话，`resolveAgent()` 复用进行中的恢复任务或已有实例，按需恢复后交给 [runTerminalChat](./src/terminal/chat.ts)。
 27. [setupSessionTitle](./src/agent/session-title.ts) 监听首条有效提问和对应的主请求，用提问生成临时标题，再在后台请求短标题。[手动改名](./src/plugins/session-controller.ts) 写入 `session/title` 并触发取消自动命名。[会话列表](./src/session/sqlite.ts) 读取最新标题，仍按最近提问与创建时间的较晚者排序。
+28. [SessionController.selectModel](./src/plugins/session-controller.ts) 从 [Provider](./src/plugins/llm-deepseek.ts) 声明的列表校验模型，调用 [AgentModel.select](./src/agent/model.ts) 记录选择。[runStep](./src/agent/turn.ts) 在首次等待前确定模型，和上一条主请求比较。发生切换时在用户输入之后追加 `source.kind` 为 `model-selection` 的提示，[终端历史](./src/terminal/chat.ts) 隐藏这条提示。
 
 ## 一次请求的完整流程
 
@@ -136,9 +138,10 @@
 - [x] **1. SQLite 持久化与跨进程恢复**　复用 `SessionDataService`，将会话头和有序事件写入 SQLite。启动新进程后按 ID 恢复会话，继续对话并核对请求历史。
 - [x] **2. SessionController 与会话列表**　从存储只读查询会话，结合运行时状态排序展示。复用已启动的 Agent，按需恢复选中的会话，在终端继续对话。
 - [x] **3. 会话标题与自动命名**　从首条有效用户消息生成临时标题，通过独立模型请求自动命名，支持手动改名。将标题事件写入 SQLite，在会话列表中读取最新标题。
-- [ ] **4. 会话级模型切换**　由 Provider 声明可选模型，SessionController 校验并记录会话选择。每个 Step 固定本次请求的模型，在主请求使用的模型发生变化时加入切换提示。
+- [x] **4. 会话级模型切换**　由 Provider 声明可选模型，SessionController 校验并记录会话选择。每个 Step 固定本次请求的模型，在主请求使用的模型发生变化时加入切换提示。
+- [ ] **5. 会话 Preset 选择与锁定**　通过预设组合提示词、环境信息和工具可见性。在使用已记录预设的首轮开始前允许切换，之后锁定。重启时恢复已记录的预设，保留独立的模型选择。
 
-后续学习 Preset 切换、分支和中断修复。分支的新增消息与原会话互不覆盖。
+后续学习分支和中断修复。分支的新增消息与原会话互不覆盖。
 
 ## 第六至第七阶段
 

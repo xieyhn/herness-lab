@@ -6,16 +6,19 @@ export interface UserMessage {
   readonly id: string
   readonly role: 'user'
   readonly source: {
-    readonly kind: 'user'
+    readonly kind: 'user' | 'model-selection'
   }
   readonly content: readonly TextBlock[]
 }
 
-export function createUserMessage(text: string): UserMessage {
+export function createUserMessage(
+  text: string,
+  kind: UserMessage['source']['kind'] = 'user',
+): UserMessage {
   return frozenSnapshot<UserMessage>({
     id: randomUUID(),
     role: 'user',
-    source: { kind: 'user' },
+    source: { kind },
     content: [
       { type: 'text', text },
     ],

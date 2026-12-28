@@ -165,10 +165,12 @@ export function compactHistory(agent: Agent) {
     if (!lastRequest || !history.messages.length)
       return null
 
+    const { provider, model } = agent.model.requireCurrent()
+
     return runCompaction(
       { agent, signal },
       history,
-      lastRequest.data.config,
+      { ...lastRequest.data.config, provider, model },
       {
         trigger: { kind: 'manual' },
         throughTurn: agent.ctx.agents.turnBoundaryOf(agent.session).lastTurn,

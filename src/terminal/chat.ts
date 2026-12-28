@@ -13,6 +13,9 @@ async function showHistory(agent: Agent) {
     if (event.type !== 'user/message' && event.type !== 'assistant/message')
       continue
 
+    if (event.type === 'user/message' && event.data.source.kind !== 'user')
+      continue
+
     const blocks: readonly AssistantBlock[] = event.data.content
     const text = blocks
       .filter(block => block.type === 'text')
@@ -32,6 +35,27 @@ async function showHistory(agent: Agent) {
 
   if (!hasText)
     stdout.write('还没有对话。\n')
+}
+
+function handleModelCommand(
+  agent: Agent,
+  controller: SessionController,
+  model: string,
+) {
+  if (!model) {
+    const { current, models } = controller.getModelOptions(agent)
+
+    stdout.write(`当前模型 ${current.provider}/${current.model}\n`)
+    stdout.write(`可选模型 ${models.join('、')}\n`)
+
+    return
+  }
+
+  const selected = controller.selectModel(agent, model)
+
+  stdout.write(selected
+    ? `当前会话已选择 ${selected.model}\n`
+    : '没有这个模型，请用 /model 查看可选模型。\n')
 }
 
 function bindOutput(agent: Agent) {
@@ -59,14 +83,16 @@ function bindOutput(agent: Agent) {
       case 'step/start':
         stepTokens = undefined
         stepRequestSeq = undefined
-
-        stdout.write(`[第 ${event.data.step} 步] 助手 > `)
         break
 
       case 'request/prepared':
         stepRequestSeq = event.seq
-        break
 
+        stdout.write(
+          `[第 ${event.data.step} 步 · ${event.data.config.model}] 助手 > `,
+        )
+
+        break
       case 'assistant/message':
         stepTokens = event.data.usage?.totalTokens
         break
@@ -118,7 +144,9 @@ export async function runTerminalChat(
   })
 
   try {
-    stdout.write('生成时按 Ctrl+C 停止，/history 查看历史，/rename 新标题 改名，/exit 退出。\n')
+    stdout.write(
+      '生成时按 Ctrl+C 停止，/history 查看历史，/model 查看模型，/model 模型名 切换，/rename 新标题 改名，/exit 退出。\n',
+    )
 
     terminal.prompt()
 
@@ -142,6 +170,13 @@ export async function runTerminalChat(
           : '请输入标题。'
 
         stdout.write(`${message}\n`)
+      }
+      else if (text === '/model' || text.startsWith('/model ')) {
+        handleModelCommand(
+          agent,
+          controller,
+          text.slice('/model'.length).trim(),
+        )
       }
       else if (text) {
         agent.send(text)

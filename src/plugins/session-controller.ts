@@ -13,7 +13,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export default class SessionController extends Service {
-  static inject = ['agents', 'sessionData']
+  static inject = ['agents', 'sessionData', 'llm']
 
   private pendingResumes = new Map<string, Promise<Agent>>()
 
@@ -38,6 +38,28 @@ export default class SessionController extends Service {
       || b.createdAt - a.createdAt
       || a.id.localeCompare(b.id),
     )
+  }
+
+  getModelOptions(agent: Agent) {
+    const current = agent.model.requireCurrent()
+
+    return {
+      current,
+      models: this.ctx.llm.listModels(current.provider),
+    }
+  }
+
+  selectModel(agent: Agent, model: string) {
+    const { current, models } = this.getModelOptions(agent)
+
+    if (!models.includes(model))
+      return
+
+    const selected = { ...current, model }
+
+    agent.model.select(selected)
+
+    return selected
   }
 
   rename(agent: Agent, value: string) {

@@ -2,6 +2,7 @@ import type { UserMessage } from '../message/user-message.ts'
 import type { SessionEventMap, StepPosition } from '../session/events.ts'
 import type { TurnContext } from './types.ts'
 import { executeToolCalls } from './execute-tools.ts'
+import { createModelSwitchNotice } from './model.ts'
 import { generateStepReply } from './step-reply.ts'
 
 async function runStep(
@@ -11,10 +12,9 @@ async function runStep(
 ) {
   const { agent, signal } = context
   const { session } = agent
-  const selection = agent.model.current()
 
-  if (!selection)
-    throw new Error(`请先选择 Provider 和模型`)
+  const selection = agent.model.requireCurrent()
+  agent.model.select(selection)
 
   const history = await session.readEvents()
   const prompt = agent.ctx.systemPrompt.build(agent.options)
@@ -33,8 +33,6 @@ async function runStep(
   session.append({ type: 'step/start', data: position })
 
   try {
-    agent.model.select(selection)
-
     if (previousPrompt?.data.content !== prompt) {
       session.append({
         type: 'system/message',
@@ -44,6 +42,16 @@ async function runStep(
 
     for (const message of messages) {
       session.append({ type: 'user/message', data: message })
+    }
+
+    const lastRequest = history.findLast(
+      event => event.type === 'request/prepared',
+    )
+
+    const notice = createModelSwitchNotice(lastRequest?.data.config, selection)
+
+    if (notice) {
+      session.append({ type: 'user/message', data: notice })
     }
 
     const { result, stepTools } = await generateStepReply(

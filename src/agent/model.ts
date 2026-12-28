@@ -2,6 +2,7 @@ import type { SessionEvent } from '../session/events.ts'
 import type { Session } from '../session/session.ts'
 import type { ModelSelection } from '../session/types.ts'
 import type { AgentOptions } from './types.ts'
+import { createUserMessage } from '../message/user-message.ts'
 
 function sameSelection(
   previous: ModelSelection | null,
@@ -34,6 +35,29 @@ function toSelection(
   return { provider, model, reasoningEffort }
 }
 
+export function createModelSwitchNotice(
+  previous: ModelSelection | undefined,
+  selected: ModelSelection,
+) {
+  if (!previous)
+    return
+
+  if (
+    previous.provider === selected.provider
+    && previous.model === selected.model
+  ) {
+    return
+  }
+
+  const from = `${previous.provider}/${previous.model}`
+  const to = `${selected.provider}/${selected.model}`
+
+  return createUserMessage(
+    `\n[模型切换提示：上一次主请求使用 ${from}，接下来由 ${to} 继续对话。]`,
+    'model-selection',
+  )
+}
+
 export class AgentModel {
   constructor(
     private readonly options: AgentOptions,
@@ -53,6 +77,15 @@ export class AgentModel {
       return undefined
 
     return toSelection(provider, model, reasoningEffort)
+  }
+
+  requireCurrent() {
+    const selection = this.current()
+
+    if (!selection)
+      throw new Error(`请先选择 Provider 和模型`)
+
+    return selection
   }
 
   select(selection: ModelSelection) {
