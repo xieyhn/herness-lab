@@ -1,10 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '../agent/types.ts'
+import type { Agent, CreateAgentOptions } from '../agent/types.ts'
 import type { ModelSelection } from '../session/types.ts'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { Service } from '@deepseek-ai/cordis'
 import { normalizeTitle, setupSessionTitle } from '../agent/session-title.ts'
+import { buildForkSeed } from '../session/fork.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -79,17 +80,45 @@ export default class SessionController extends Service {
     return title
   }
 
-  async create() {
-    const cwd = fileURLToPath(new URL('.', this.ctx.baseUrl))
-
+  private async startNewSession(
+    options: Pick<CreateAgentOptions, 'meta' | 'seed'>,
+  ) {
     const { agent } = await this.ctx.agents.create({
+      ...options,
       sessionId: randomUUID(),
-      meta: { cwd },
       agentOptions: this.defaultModel,
       setup: setupSessionTitle,
     })
 
     return agent
+  }
+
+  create() {
+    const cwd = fileURLToPath(new URL('.', this.ctx.baseUrl))
+
+    return this.startNewSession({
+      meta: { cwd },
+    })
+  }
+
+  async fork(source: Agent, turn?: number) {
+    const events = await source.session.readEvents()
+
+    const presetId = source.ctx.agentPresets.options(source).current
+
+    const seed = buildForkSeed(events, presetId, turn)
+
+    if (!seed)
+      return
+
+    const { cwd } = source.session.header
+
+    return this.startNewSession({
+      meta: cwd === undefined
+        ? {}
+        : { cwd },
+      seed,
+    })
   }
 
   async resolveAgent(sessionId: string): Promise<Agent> {

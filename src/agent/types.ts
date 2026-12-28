@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ContextLimits } from '../llm/context-budget.ts'
+import type { ForkSeed } from '../session/fork.ts'
 import type { Session } from '../session/session.ts'
 import type { InboxTarget, ModelSelection, SessionHeaderMeta } from '../session/types.ts'
 import type { ToolFilter } from '../tools/types.ts'
@@ -82,6 +83,7 @@ export interface AgentStartOptions {
 export interface CreateAgentOptions extends AgentStartOptions {
   sessionId: string
   meta?: SessionHeaderMeta
+  seed?: ForkSeed
 }
 
 export interface ResumeAgentOptions extends AgentStartOptions {

@@ -4,9 +4,9 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第五阶段第 5 课「会话 Preset 选择与锁定」已完成。当前会话的预设控制系统提示词、环境信息和工具范围，模型仍可单独切换。下一课是第五阶段第 6 课「会话分支（Session Fork）」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
+**当前进度**　第五阶段第 6 课「会话分支（Session Fork）」已完成。可以从已结束的轮次创建新会话，原会话和分支分别写入 SQLite。下一课是第五阶段第 7 课「轮次中途分支与中断修复」。前六个阶段以 [src/index.ts](./src/index.ts) 作为可运行入口，Web 界面放在最后。
 
-**近期验收**　通过 `/fork 1` 从指定轮结束处创建并打开新会话，或用 `/fork` 从最近一轮结束后分支，保留紧随其后的独立事件。新会话继承对应的对话和工具历史，能从下一轮继续。分支过程不调用模型或重跑历史工具，原会话与分支分别追加消息，重启后各自可恢复。
+**近期验收**　当历史停在工具调用与结果之间时，区分尚未开始的调用和已记录开始但结果未知的调用。仅补齐缺失的结果和未闭合的 Step、Turn。分支只修复新会话，崩溃恢复只修复中断的会话，二者均不盲目重跑历史工具。
 
 ## 已完成的基础
 
@@ -46,8 +46,9 @@
 | 会话标题与自动命名 | 使用临时 SQLite 数据库和模拟模型响应，确认后台命名不阻塞回答，失败或截断保留临时标题，迟到的结果不覆盖手动改名。重启后列表显示最新标题，排序和主对话不受改名影响 | [标题生成](./src/agent/session-title.ts)、[请求发送](./src/agent/request.ts)、[手动改名](./src/plugins/session-controller.ts)、[列表查询](./src/session/sqlite.ts)、[终端选择](./src/terminal/select-session.ts) |
 | 会话级模型切换 | 使用临时 SQLite 数据库和模拟模型响应，切换后先退出，再用新进程恢复，下一次主请求使用 Pro 并保留 Flash 历史。来回切换但未提问时不加提示。无效选择不写入，手动压缩使用当前模型，新会话沿用配置默认值 | [Provider 目录](./src/plugins/llm.ts)、[模型选择](./src/agent/model.ts)、[会话管理](./src/plugins/session-controller.ts)、[轮次执行](./src/agent/turn.ts)、[手动压缩](./src/agent/compact-history.ts)、[终端](./src/terminal/chat.ts) |
 | 会话 Preset 选择与锁定 | 使用临时 SQLite 数据库和模拟模型响应。`standard` 成功读取并回传真实依赖，`chat` 不提供项目环境和工具，并拒绝未开放的工具调用。历史会话未记录预设时仍可选择，已锁定的预设跨进程恢复，模型可独立切换 | [预设配置](./bundles/web/cordis.patch.yml)、[预设状态](./src/agent/preset.ts)、[预设服务](./src/plugins/agent-presets.ts)、[系统提示词](./src/plugins/system-prompt.ts)、[工具筛选](./src/agent/step-reply.ts) |
+| 会话分支（Session Fork） | 临时 SQLite 和模拟模型响应验证了指定轮次、默认切点和再次分支。分支沿用原工具结果与锁定的预设，原会话和分支重启后保留各自的第 2 轮与模型。写入重复事件序号时，会话头与事件一起回滚 | [分支历史](./src/session/fork.ts)、[会话创建](./src/plugins/session-controller.ts)、[写入事务](./src/session/sqlite.ts)、[终端切换](./src/terminal/chat.ts) |
 
-当前入口通过 `web` Profile 将会话写入 `.harness-lab/sessions.sqlite`。`pnpm start` 列出会话，按编号继续、输入 `0` 新建或 `q` 退出。`pnpm start <会话ID>` 直接打开指定会话。`/preset` 查看预设，还未在已记录的预设下开始对话时可用 `/preset chat` 或 `/preset standard` 切换。`/model` 查看可选模型，`/model 模型名` 只切换当前会话。查看列表、`/history`、`/rename 新标题`、预设和模型命令均不调用模型。发送消息时请求真实模型，首条有效提问还可能触发一次独立的标题请求。
+当前入口通过 `web` Profile 将会话写入 `.harness-lab/sessions.sqlite`。`pnpm start` 列出会话，按编号继续、输入 `0` 新建或 `q` 退出。`pnpm start <会话ID>` 直接打开指定会话。`/preset` 查看预设，还未在已记录的预设下开始对话时可用 `/preset chat` 或 `/preset standard` 切换。`/model` 查看可选模型，`/model 模型名` 只切换当前会话。`/history` 显示轮次，`/fork 1` 从第 1 轮末尾分支，`/fork` 从最近一轮结束后分支。查看列表或历史、分支、`/rename 新标题`、选择预设和模型均不调用模型。发送消息时请求真实模型，首条有效提问还可能触发一次独立的标题请求。
 
 ### 从现有代码接着学
 
@@ -80,6 +81,7 @@
 27. [setupSessionTitle](./src/agent/session-title.ts) 监听首条有效提问和对应的主请求，用提问生成临时标题，再在后台请求短标题。[手动改名](./src/plugins/session-controller.ts) 写入 `session/title` 并触发取消自动命名。[会话列表](./src/session/sqlite.ts) 读取最新标题，仍按最近提问与创建时间的较晚者排序。
 28. [SessionController.selectModel](./src/plugins/session-controller.ts) 从 [Provider](./src/plugins/llm-deepseek.ts) 声明的列表校验模型，调用 [AgentModel.select](./src/agent/model.ts) 记录选择。[runStep](./src/agent/turn.ts) 在首次等待前确定模型，和上一条主请求比较。发生切换时在用户输入之后追加 `source.kind` 为 `model-selection` 的提示，[终端历史](./src/terminal/chat.ts) 隐藏这条提示。
 29. [AgentPresetService](./src/plugins/agent-presets.ts) 在 Agent 发布前准备预设状态。[runTurn](./src/agent/turn.ts) 在 `turn/start` 前补记默认选择，[advancePreset](./src/agent/preset.ts) 在预设已记录时锁定选择。[系统提示词](./src/plugins/system-prompt.ts) 按预设决定是否提供环境信息，[请求准备](./src/agent/step-reply.ts) 同时应用预设和 Agent 的工具范围。
+30. [buildForkSeed](./src/session/fork.ts) 按 `turn/end` 选取历史。默认分支还保留下一次输入或新轮次、步骤之前的独立事件，指定轮次时精确截止该轮结束。[SessionController.fork](./src/plugins/session-controller.ts) 通过 [Agent 工厂](./src/agent/factory.ts) 启动新的会话，[存储层](./src/session/sqlite.ts) 在同一事务内写入会话头、历史和继承标记。[Inbox](./src/agent/inbox.ts) 保留队列并清除原会话的领取状态。
 
 ## 一次请求的完整流程
 
@@ -142,9 +144,8 @@
 - [x] **3. 会话标题与自动命名**　从首条有效用户消息生成临时标题，通过独立模型请求自动命名，支持手动改名。将标题事件写入 SQLite，在会话列表中读取最新标题。
 - [x] **4. 会话级模型切换**　由 Provider 声明可选模型，SessionController 校验并记录会话选择。每个 Step 固定本次请求的模型，在主请求使用的模型发生变化时加入切换提示。
 - [x] **5. 会话 Preset 选择与锁定**　通过预设组合提示词、环境信息和工具可见性。在使用已记录预设的首轮开始前允许切换，之后锁定。重启时恢复已记录的预设，保留独立的模型选择。
-- [ ] **6. 会话分支（Session Fork）**　按已结束的轮次选择分支点，将新会话头、继承的事件和分支标记一并写入 SQLite。通过新 Agent 继续对话，验证原会话与分支互不覆盖。
-
-后续学习轮次中途分支和中断修复，处理未完成的 Step、工具调用和领取中的消息。
+- [x] **6. 会话分支（Session Fork）**　按已结束的轮次选择分支点，将新会话头、继承的事件和分支标记一并写入 SQLite。通过新 Agent 继续对话，验证原会话与分支互不覆盖。
+- [ ] **7. 轮次中途分支与中断修复**　从运行中的会话创建分支，处理尚未结束的 Step 和缺失的工具结果。比较分支截断与进程中断，区分原会话和新会话各自应该追加的事件。
 
 ## 第六至第七阶段
 

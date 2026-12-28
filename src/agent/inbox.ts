@@ -84,6 +84,16 @@ export function advanceInbox(
   state: InboxState,
   event: SessionEvent,
 ): InboxState {
+  if (event.type === 'session/end-seed' && event.data.inherited) {
+    if (!state.pendingClaims.length && !state.interruptedClaims.length)
+      return state
+
+    return Object.freeze({
+      ...initialInbox,
+      queues: state.queues,
+    })
+  }
+
   if (event.type === 'step/start' && state.pendingClaims.length) {
     return Object.freeze({
       ...state,

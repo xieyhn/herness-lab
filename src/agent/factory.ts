@@ -166,13 +166,14 @@ export function createAgentFactory(loopCtx: Context) {
   }
 
   const factory: AgentFactory = {
-    createAgent(ownerCtx, { sessionId, meta, ...options }) {
+    createAgent(ownerCtx, { sessionId, meta, seed, ...options }) {
       // 延迟执行存储操作前，固定调用当下的会话身份和目录。
       const sessionMeta = meta && { ...meta }
+
       return startAgent(ownerCtx, {
         ...options,
         mode: 'create',
-        acquireData: () => loopCtx.sessionData.create(sessionId, sessionMeta),
+        acquireData: () => loopCtx.sessionData.create(sessionId, sessionMeta, seed),
       })
     },
 

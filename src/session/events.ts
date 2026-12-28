@@ -100,7 +100,9 @@ export interface SessionEventMap {
     reason: 'completed' | 'step-limit' | 'max-tokens' | 'aborted' | 'error' | 'interrupted'
   }
 
-  'session/end-seed': Record<string, never>
+  'session/end-seed':
+    | { inherited?: false }
+    | { inherited: true, agentPreset: string }
 }
 
 // 按事件名生成联合类型，避免把一种事件的数据传给另一种事件。

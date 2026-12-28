@@ -10,6 +10,17 @@ async function showHistory(agent: Agent) {
   let hasText = false
 
   for (const event of history) {
+    if (event.type === 'turn/start')
+      stdout.write(`[第 ${event.data.turn} 轮]\n`)
+
+    if (
+      event.type === 'session/end-seed'
+      && event.data.inherited
+      && event.seq === agent.session.header.inheritedEventCount
+    ) {
+      stdout.write('── 从这里开始是当前分支 ──\n')
+    }
+
     if (event.type !== 'user/message' && event.type !== 'assistant/message')
       continue
 
@@ -87,15 +98,37 @@ function handlePresetCommand(agent: Agent, id: string) {
   }
 }
 
+async function handleForkCommand(
+  agent: Agent,
+  controller: SessionController,
+  value: string,
+) {
+  const turn = value
+    ? Number(value)
+    : undefined
+
+  if (turn !== undefined && (!Number.isSafeInteger(turn) || turn < 1)) {
+    stdout.write('请输入正整数轮次，例如 /fork 1。\n')
+    return
+  }
+
+  const child = await controller.fork(agent, turn)
+
+  if (!child)
+    stdout.write('找不到可以分支的已结束轮次。\n')
+
+  return child
+}
+
 function bindOutput(agent: Agent) {
   let stepTokens: number | undefined
   let stepRequestSeq: number | undefined
 
-  agent.ctx.on('agent/assistant-stream', ({ text }) => {
+  const offStream = agent.ctx.on('agent/assistant-stream', ({ text }) => {
     stdout.write(text)
   })
 
-  agent.ctx.on('agent/error', ({ error }) => {
+  const offError = agent.ctx.on('agent/error', ({ error }) => {
     const message = error instanceof Error
       ? error.message
       : '模型请求失败'
@@ -103,7 +136,7 @@ function bindOutput(agent: Agent) {
     stderr.write(`${message}\n`)
   })
 
-  agent.ctx.on('session/event', (_, event) => {
+  const offSession = agent.ctx.on('session/event', (_, event) => {
     switch (event.type) {
       case 'turn/start':
         stdout.write(`[第 ${event.data.turn} 轮 · 最多 ${event.data.maxStepsPerTurn} 步]\n`)
@@ -158,13 +191,20 @@ function bindOutput(agent: Agent) {
         break
     }
   })
+
+  return () => {
+    offStream()
+    offError()
+    offSession()
+  }
 }
 
 export async function runTerminalChat(
-  agent: Agent,
+  initialAgent: Agent,
   controller: SessionController,
 ) {
-  bindOutput(agent)
+  let agent = initialAgent
+  let unbindOutput = bindOutput(agent)
 
   const terminal = createInterface({ input: stdin, output: stdout, prompt: '你 > ' })
 
@@ -177,7 +217,7 @@ export async function runTerminalChat(
 
   try {
     stdout.write(
-      '首轮前用 /preset 选择预设，/model 切换模型，/history 查看历史，/rename 改名，Ctrl+C 停止生成，/exit 退出。\n',
+      '首轮前用 /preset 选择预设，/model 切换模型，/history 查看历史，/fork [轮次] 创建分支，/rename 改名，Ctrl+C 停止生成，/exit 退出。\n',
     )
 
     terminal.prompt()
@@ -190,6 +230,22 @@ export async function runTerminalChat(
 
       if (text === '/history') {
         await showHistory(agent)
+      }
+      else if (text === '/fork' || text.startsWith('/fork ')) {
+        const child = await handleForkCommand(
+          agent,
+          controller,
+          text.slice('/fork'.length).trim(),
+        )
+
+        if (child) {
+          unbindOutput()
+
+          agent = child
+          unbindOutput = bindOutput(agent)
+
+          stdout.write(`已切换到分支 ${agent.sessionId}\n`)
+        }
       }
       else if (text === '/rename' || text.startsWith('/rename ')) {
         const title = controller.rename(
@@ -222,6 +278,7 @@ export async function runTerminalChat(
     }
   }
   finally {
+    unbindOutput()
     terminal.close()
   }
 }

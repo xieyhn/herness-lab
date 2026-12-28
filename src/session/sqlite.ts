@@ -77,13 +77,39 @@ export function createSqliteStorage(db: DatabaseSync): SessionStorage {
     FROM sessions AS s
   `)
 
+  function transaction(write: () => void) {
+    db.exec('BEGIN IMMEDIATE')
+
+    try {
+      write()
+      db.exec('COMMIT')
+    }
+    catch (error) {
+      if (db.isTransaction)
+        db.exec('ROLLBACK')
+
+      throw error
+    }
+  }
+
+  function insertEvents(
+    id: string,
+    events: readonly SessionEvent[],
+  ) {
+    for (const event of events)
+      insertEvent.run(id, event.seq, JSON.stringify(event))
+  }
+
   return {
     list() {
       return selectList.all().map(row => listRow.parse(row))
     },
 
-    create(header) {
-      insertHeader.run(header.id, JSON.stringify(header))
+    create({ header, events }) {
+      transaction(() => {
+        insertHeader.run(header.id, JSON.stringify(header))
+        insertEvents(header.id, events)
+      })
     },
 
     load(id) {
@@ -116,20 +142,7 @@ export function createSqliteStorage(db: DatabaseSync): SessionStorage {
     },
 
     append(id, batch) {
-      db.exec('BEGIN IMMEDIATE')
-
-      try {
-        for (const event of batch)
-          insertEvent.run(id, event.seq, JSON.stringify(event))
-
-        db.exec('COMMIT')
-      }
-      catch (error) {
-        if (db.isTransaction)
-          db.exec('ROLLBACK')
-
-        throw error
-      }
+      transaction(() => insertEvents(id, batch))
     },
   }
 }

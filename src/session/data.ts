@@ -16,7 +16,7 @@ export interface SessionRecord {
 
 export interface SessionStorage {
   list: SessionDataService['list']
-  create: (header: SessionHeader) => void
+  create: (record: SessionRecord) => void
   load: (id: string) => SessionRecord | undefined
   append: (id: string, batch: readonly SessionEvent[]) => void
 }
@@ -75,18 +75,24 @@ export function createSessionDataService(storage: SessionStorage): SessionDataSe
   return {
     list: () => storage.list(),
 
-    async create(id, meta) {
+    async create(id, meta, seed) {
       const header: SessionHeader = {
         ...meta,
         version: 1,
         id,
         createdAt: Date.now(),
-        isSeeded: false,
+        isSeeded: seed !== undefined,
+        inheritedEventCount: seed?.inheritedEventCount ?? 0,
       }
 
-      storage.create(header)
+      const record: SessionRecord = {
+        header,
+        events: seed?.events ?? [],
+      }
 
-      return acquire({ header, events: [] })
+      storage.create(record)
+
+      return acquire(record)
     },
 
     async open(id) {

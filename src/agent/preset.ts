@@ -29,6 +29,9 @@ export function advancePreset(
   if (state?.locked)
     return state
 
+  if (event.type === 'session/end-seed' && event.data.inherited)
+    return { id: event.data.agentPreset, locked: true }
+
   if (event.type === 'agent-preset/selected')
     return { id: event.data.agentPreset, locked: false }
 
