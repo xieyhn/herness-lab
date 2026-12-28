@@ -7,9 +7,11 @@ export async function selectSession(controller: SessionController) {
 
   for (const [index, item] of items.entries()) {
     const time = new Date(item.updatedAt).toLocaleString('zh-CN')
-    const label = item.blank ? '（空会话）' : ''
+    const label = item.title ?? (item.blank ? '新会话' : '未命名会话')
 
-    stdout.write(`${index + 1}. ${time}  ${item.id}${label}\n`)
+    stdout.write(
+      `${index + 1}. ${time}  ${label}  ${item.id.slice(0, 8)}\n`,
+    )
   }
 
   const menu = createInterface({

@@ -43,6 +43,7 @@ export interface SessionData {
 }
 
 export interface SessionListEntry extends Pick<SessionHeader, 'id' | 'createdAt'> {
+  title: string | null
   blank: boolean
   lastPromptAt: number | null
 }

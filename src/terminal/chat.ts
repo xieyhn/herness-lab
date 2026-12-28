@@ -1,5 +1,6 @@
 import type { Agent } from '../agent/types.ts'
 import type { AssistantBlock } from '../message/types.ts'
+import type SessionController from '../plugins/session-controller.ts'
 import { createInterface } from 'node:readline'
 
 const { stdin, stdout, stderr } = process
@@ -35,6 +36,7 @@ async function showHistory(agent: Agent) {
 
 function bindOutput(agent: Agent) {
   let stepTokens: number | undefined
+  let stepRequestSeq: number | undefined
 
   agent.ctx.on('agent/assistant-stream', ({ text }) => {
     stdout.write(text)
@@ -56,7 +58,13 @@ function bindOutput(agent: Agent) {
 
       case 'step/start':
         stepTokens = undefined
+        stepRequestSeq = undefined
+
         stdout.write(`[第 ${event.data.step} 步] 助手 > `)
+        break
+
+      case 'request/prepared':
+        stepRequestSeq = event.seq
         break
 
       case 'assistant/message':
@@ -77,7 +85,7 @@ function bindOutput(agent: Agent) {
       case 'request/failed': {
         const { failure } = event.data
 
-        if ('usage' in failure)
+        if (event.data.requestSeq === stepRequestSeq && 'usage' in failure)
           stepTokens = failure.usage.totalTokens
 
         break
@@ -94,7 +102,10 @@ function bindOutput(agent: Agent) {
   })
 }
 
-export async function runTerminalChat(agent: Agent) {
+export async function runTerminalChat(
+  agent: Agent,
+  controller: SessionController,
+) {
   bindOutput(agent)
 
   const terminal = createInterface({ input: stdin, output: stdout, prompt: '你 > ' })
@@ -107,7 +118,7 @@ export async function runTerminalChat(agent: Agent) {
   })
 
   try {
-    stdout.write('生成时按 Ctrl+C 停止，/history 查看历史，/exit 退出。\n')
+    stdout.write('生成时按 Ctrl+C 停止，/history 查看历史，/rename 新标题 改名，/exit 退出。\n')
 
     terminal.prompt()
 
@@ -119,6 +130,18 @@ export async function runTerminalChat(agent: Agent) {
 
       if (text === '/history') {
         await showHistory(agent)
+      }
+      else if (text === '/rename' || text.startsWith('/rename ')) {
+        const title = controller.rename(
+          agent,
+          text.slice('/rename'.length),
+        )
+
+        const message = title
+          ? `已改名为「${title}」`
+          : '请输入标题。'
+
+        stdout.write(`${message}\n`)
       }
       else if (text) {
         agent.send(text)

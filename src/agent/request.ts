@@ -15,7 +15,7 @@ function describeFailure(error: unknown): SessionEventMap['request/failed']['fai
 
 export async function sendPreparedRequest(
   { agent, signal }: Pick<TurnContext, 'agent' | 'signal'>,
-  prepared: SessionEventOf<'request/prepared' | 'compaction/prepared'>,
+  prepared: SessionEventOf<'request/prepared' | 'compaction/prepared' | 'title/prepared'>,
   modelContext: ModelContext,
   onTextDelta?: (text: string) => void,
 ) {

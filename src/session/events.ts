@@ -1,7 +1,7 @@
 import type { JSONType } from 'zod'
 import type { ContextBudget } from '../llm/context-budget.ts'
 import type { LlmFailure } from '../llm/error.ts'
-import type { LlmConfig, LlmResult } from '../llm/types.ts'
+import type { LlmConfig, LlmResult, ModelContext } from '../llm/types.ts'
 import type { ModelMessage, TextBlock, ToolCallBlock, ToolResultBlock } from '../message/types.ts'
 import type { UserMessage } from '../message/user-message.ts'
 import type { ToolResultPage } from '../tools/types.ts'
@@ -44,6 +44,22 @@ export interface SessionEventMap {
     firstIncludedTurn: number
     summarySeq: number | null
   }
+
+  'title/prepared': RequestSettings & {
+    messageSeq: number
+    context: ModelContext
+  }
+
+  'title/result': {
+    requestSeq: number
+    usage: LlmResult['usage']
+    status: 'accepted' | 'discarded'
+  }
+
+  'session/title':
+    | { source: 'fallback', title: string, messageSeq: number }
+    | { source: 'model', title: string, requestSeq: number }
+    | { source: 'user', title: string }
 
   'compaction/prune': {
     inputTokensBefore: number

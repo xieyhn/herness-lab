@@ -4,6 +4,7 @@ import type { ModelSelection } from '../session/types.ts'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { Service } from '@deepseek-ai/cordis'
+import { normalizeTitle, setupSessionTitle } from '../agent/session-title.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -39,6 +40,23 @@ export default class SessionController extends Service {
     )
   }
 
+  rename(agent: Agent, value: string) {
+    const title = normalizeTitle(value)
+
+    if (!title)
+      return
+
+    agent.session.append({
+      type: 'session/title',
+      data: {
+        source: 'user',
+        title,
+      },
+    })
+
+    return title
+  }
+
   async create() {
     const cwd = fileURLToPath(new URL('.', this.ctx.baseUrl))
 
@@ -46,6 +64,7 @@ export default class SessionController extends Service {
       sessionId: randomUUID(),
       meta: { cwd },
       agentOptions: this.defaultModel,
+      setup: setupSessionTitle,
     })
 
     return agent
@@ -65,6 +84,7 @@ export default class SessionController extends Service {
     const resume = this.ctx.agents.resume({
       resumeSessionId: sessionId,
       agentOptions: this.defaultModel,
+      setup: setupSessionTitle,
     }).then(handle => handle.agent)
 
     this.pendingResumes.set(sessionId, resume)

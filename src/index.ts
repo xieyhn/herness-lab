@@ -18,7 +18,7 @@ async function main() {
 
     console.log('当前会话', agent.sessionId)
 
-    await runTerminalChat(agent)
+    await runTerminalChat(agent, controller)
   }
   finally {
     await ctx.fiber.dispose()

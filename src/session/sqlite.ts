@@ -7,6 +7,7 @@ import z from 'zod'
 const listRow = z.object({
   id: z.string(),
   createdAt: z.int(),
+  title: z.string().nullable(),
   blank: z.literal([0, 1]).transform(value => value === 1),
   lastPromptAt: z.int().nullable(),
 })
@@ -65,7 +66,14 @@ export function createSqliteStorage(db: DatabaseSync): SessionStorage {
           AND json_extract(event, '$.data.source.kind') = 'user'
         ORDER BY seq DESC
         LIMIT 1
-      ) AS lastPromptAt
+      ) AS lastPromptAt,
+      (
+        SELECT json_extract(event, '$.data.title') FROM session_events
+        WHERE session_id = s.id
+          AND json_extract(event, '$.type') = 'session/title'
+        ORDER BY seq DESC
+        LIMIT 1
+      ) AS title
     FROM sessions AS s
   `)
 
