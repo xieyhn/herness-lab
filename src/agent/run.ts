@@ -1,14 +1,16 @@
-import type { generateText, ModelMessage, StaticToolCall, ToolResultPart, ToolSet } from 'ai'
+import type { FinishReason, ModelMessage, ToolSet } from 'ai'
+import type { StepActions, StepRecord } from './step.ts'
+import { runStep } from './step.ts'
 
-interface RunOptions<Tools extends ToolSet> {
+type StepReason = Exclude<FinishReason, 'tool-calls'> | 'request-failed' | 'step-limit'
+
+interface RunOptions<Tools extends ToolSet> extends StepActions<Tools> {
   prompt: string
   maxSteps: number
-  generateStep: (messages: ModelMessage[]) => ReturnType<typeof generateText<Tools>>
-  executeTool: (call: StaticToolCall<Tools>) => Promise<ToolResultPart['output']>
 }
 
 export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>) {
-  const { prompt, maxSteps, generateStep, executeTool } = options
+  const { prompt, maxSteps } = options
 
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1)
     throw new RangeError(`maxSteps 必须是正整数`)
@@ -17,39 +19,21 @@ export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>
     { role: 'user', content: prompt },
   ]
 
-  for (let step = 1; step <= maxSteps; step++) {
-    const result = await generateStep(messages)
+  const steps: StepRecord[] = []
 
-    messages.push(...result.responseMessages)
-
-    if (result.finishReason !== 'tool-calls') {
-      return {
-        reason: result.finishReason,
-        text: result.text,
-        steps: step,
-        messages,
-      }
-    }
-
-    const results: ToolResultPart[] = []
-
-    for (const call of result.staticToolCalls) {
-      results.push({
-        type: 'tool-result',
-        toolCallId: call.toolCallId,
-        toolName: call.toolName,
-        output: await executeTool(call),
-      })
-    }
-
-    if (results.length)
-      messages.push({ role: 'tool', content: results })
+  function finish(reason: StepReason, text = '') {
+    return { reason, text, steps, messages }
   }
 
-  return {
-    reason: 'step-limit' as const,
-    text: '',
-    steps: maxSteps,
-    messages,
+  while (steps.length < maxSteps) {
+    const step = await runStep(messages, options)
+
+    steps.push(step)
+    messages.push(...step.outputMessages)
+
+    if (step.finishReason !== 'tool-calls')
+      return finish(step.finishReason ?? 'request-failed', step.text)
   }
+
+  return finish('step-limit')
 }
