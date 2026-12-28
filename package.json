@@ -10,12 +10,8 @@
     "lint:fix": "eslint . --fix"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.25.0",
-    "@deepseek-ai/cordis": "4.2.1",
-    "@deepseek-ai/cordis-plugin-include": "1.2.1",
-    "@deepseek-ai/cordis-plugin-loader": "1.2.1",
-    "p-limit": "^7.3.3",
-    "semaphore-mutex": "2.0.0",
+    "@ai-sdk/deepseek": "^3.0.105",
+    "ai": "^7.1.21",
     "zod": "^4.6.7"
   },
   "devDependencies": {
