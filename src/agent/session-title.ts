@@ -3,6 +3,7 @@ import type { SessionEvent } from '../session/events.ts'
 import type { Agent, AgentSetup } from './types.ts'
 import { stripVTControlCharacters } from 'node:util'
 import { measureContextBudget } from '../llm/context-budget.ts'
+import { LlmError } from '../llm/error.ts'
 import { sendPreparedRequest } from './request.ts'
 
 interface TitleInput {
@@ -175,8 +176,14 @@ export const setupSessionTitle: AgentSetup = async (ctx, agent) => {
       )
     }
     catch (error) {
-      if (!signal.aborted)
-        ctx.logger.warn('会话标题生成失败，保留临时标题', error)
+      if (signal.aborted)
+        return
+
+      const reason = error instanceof LlmError
+        ? error.failure.kind
+        : 'unknown'
+
+      ctx.logger.warn(`会话标题生成失败（${reason}），保留临时标题`)
     }
   })
 }

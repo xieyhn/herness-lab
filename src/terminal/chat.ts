@@ -2,6 +2,7 @@ import type { Agent } from '../agent/types.ts'
 import type { AssistantBlock } from '../message/types.ts'
 import type SessionController from '../plugins/session-controller.ts'
 import { createInterface } from 'node:readline'
+import { showTrace } from './trace.ts'
 
 const { stdin, stdout, stderr } = process
 
@@ -239,7 +240,7 @@ export async function runTerminalChat(
 
   try {
     stdout.write(
-      '首轮前用 /preset 选择预设，/model 切换模型，/history 查看历史，/fork [轮次] 创建分支，/rename 改名，Ctrl+C 停止生成，/exit 退出。\n',
+      '首轮前用 /preset 选择预设，/model 切换模型，/history 查看历史，/trace [轮次] 查看执行记录，/fork [轮次] 创建分支，/rename 改名，Ctrl+C 停止生成，/exit 退出。\n',
     )
 
     terminal.prompt()
@@ -252,6 +253,9 @@ export async function runTerminalChat(
 
       if (text === '/history') {
         await showHistory(agent)
+      }
+      else if (text === '/trace' || text.startsWith('/trace ')) {
+        await showTrace(agent, text.slice('/trace'.length).trim())
       }
       else if (text === '/fork' || text.startsWith('/fork ')) {
         const child = await handleForkCommand(

@@ -4,16 +4,22 @@ import Anthropic from '@anthropic-ai/sdk'
 import { LlmError } from './error.ts'
 
 function createClient() {
-  const apiKey = process.env.DEEPSEEK_API_KEY?.trim()
-
-  if (!apiKey)
-    throw new Error(`请先设置 DEEPSEEK_API_KEY`)
-
   return new Anthropic({
     baseURL: `https://api.deepseek.com/anthropic`,
-    apiKey,
+    apiKey: async () => {
+      const key = process.env.DEEPSEEK_API_KEY?.trim()
+
+      if (!key) {
+        throw new LlmError('请先设置 DEEPSEEK_API_KEY', {
+          kind: 'missing-credential',
+        })
+      }
+
+      return key
+    },
     authToken: null,
     maxRetries: 0,
+    logLevel: 'off',
   })
 }
 
@@ -145,7 +151,7 @@ function toLlmResult(response: Anthropic.Message): LlmResult {
       throw new LlmError('DeepSeek 拒绝了本次请求', { kind: 'refusal', usage })
 
     default:
-      throw new LlmError(`不支持的结束原因 ${response.stop_reason}`, {
+      throw new LlmError('DeepSeek 返回了不支持的结束原因', {
         kind: 'invalid-response',
         usage,
       })
@@ -174,14 +180,55 @@ function readRetryAfterMs(headers?: Headers) {
     return Math.ceil(delayMs)
 }
 
+function toDeepSeekError(error: unknown) {
+  if (error instanceof LlmError)
+    return error
+
+  if (
+    error instanceof Anthropic.AnthropicError
+    && error.cause instanceof LlmError
+  ) {
+    return error.cause
+  }
+
+  if (error instanceof Anthropic.APIConnectionTimeoutError)
+    return new LlmError('DeepSeek 连接超时', { kind: 'timeout' })
+
+  if (error instanceof Anthropic.APIConnectionError)
+    return new LlmError('DeepSeek 连接失败', { kind: 'connection' })
+
+  if (error instanceof Anthropic.APIError) {
+    const { status } = error
+    const retryAfterMs = readRetryAfterMs(error.headers)
+
+    const message = status === undefined
+      ? 'DeepSeek 请求失败'
+      : `DeepSeek 请求失败（HTTP ${status}）`
+
+    return new LlmError(message, {
+      kind: 'request',
+      status,
+      ...(retryAfterMs !== undefined && { retryAfterMs }),
+    })
+  }
+
+  if (error instanceof Anthropic.AnthropicError) {
+    return new LlmError('DeepSeek 流式响应读取失败', {
+      kind: 'stream',
+    })
+  }
+
+  return new Error('DeepSeek 调用失败')
+}
+
 export function createDeepSeekAdapter(): LlmAdapter {
-  let client: Anthropic | undefined
+  const client = createClient()
 
   return async function* (request) {
     const { signal } = request
+
     signal.throwIfAborted()
 
-    client ??= createClient()
     const body = toDeepSeekRequest(request)
 
     try {
@@ -195,7 +242,9 @@ export function createDeepSeekAdapter(): LlmAdapter {
         if (text)
           yield { type: 'text-delta', text }
       }
+
       const response = await stream.finalMessage()
+
       signal.throwIfAborted()
 
       const result = toLlmResult(response)
@@ -204,36 +253,7 @@ export function createDeepSeekAdapter(): LlmAdapter {
     }
     catch (error) {
       signal.throwIfAborted()
-
-      if (error instanceof Anthropic.APIConnectionTimeoutError)
-        throw new LlmError('DeepSeek 连接超时', { kind: 'timeout' }, { cause: error })
-
-      if (error instanceof Anthropic.APIConnectionError)
-        throw new LlmError('DeepSeek 连接失败', { kind: 'connection' }, { cause: error })
-
-      if (error instanceof Anthropic.APIError) {
-        const { status } = error
-        const retryAfterMs = readRetryAfterMs(error.headers)
-
-        const message = status === undefined
-          ? 'DeepSeek 请求失败'
-          : `DeepSeek 请求失败（HTTP ${status}）`
-
-        throw new LlmError(
-          message,
-          {
-            kind: 'request',
-            status,
-            ...(retryAfterMs !== undefined && { retryAfterMs }),
-          },
-          { cause: error },
-        )
-      }
-
-      if (error instanceof Anthropic.AnthropicError)
-        throw new LlmError('DeepSeek 流式响应读取失败', { kind: 'stream' }, { cause: error })
-
-      throw error
+      throw toDeepSeekError(error)
     }
   }
 }

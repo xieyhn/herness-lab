@@ -4,9 +4,9 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第六阶段第 2 课「限流与并发控制」已完成。下一课是第 3 课「模型降级」。继续通过 [src/index.ts](./src/index.ts) 在终端验证，Web 界面留到第七阶段。
+**当前进度**　第六阶段第 3 课「Trace 与成本分析」已完成。下一课是第 4 课「提示词版本与密钥管理」。继续通过 [src/index.ts](./src/index.ts) 在终端验证，Web 界面留到第七阶段。
 
-**近期验收**　主模型在首段正文前持续出现可降级的故障时，按配置尝试备用模型。会话日志能区分用户选择和实际调用的模型。下一次主请求仍从用户选择的模型开始。降级沿用原请求的总时限、输入和工具结果，取消后不再发送。
+**近期验收**　用 Trace 定位主对话、自动命名和历史压缩实际使用的提示词。分支能找到继承的提示词，重试沿用同一份输入。用模拟凭据检查请求失败时的终端输出、日志与 SQLite 事件，确保应用没有把 Provider 密钥写进去。
 
 ## 已完成的基础
 
@@ -49,10 +49,11 @@
 | 会话分支（Session Fork） | 临时 SQLite 和模拟模型响应验证了指定轮次、默认切点和再次分支。分支沿用原工具结果与锁定的预设，原会话和分支重启后保留各自的第 2 轮与模型。写入重复事件序号时，会话头与事件一起回滚 | [分支历史](./src/session/fork.ts)、[会话创建](./src/plugins/session-controller.ts)、[写入事务](./src/session/sqlite.ts)、[终端切换](./src/terminal/chat.ts) |
 | 模型请求超时与有限重试 | 临时 SQLite 和模拟模型响应验证了单次超时后重试、总超时、取消等待和正文输出后停止重试。连续 3 次 HTTP 503 只记录 1 次最终失败。工具结果回传后重试使用相同的请求体，用户消息和工具调用各记录 1 次。标题与摘要只尝试 1 次 | [请求策略](./src/llm/request-policy.ts)、[模型请求](./src/agent/request.ts)、[错误分类](./src/llm/deepseek.ts)、[事件](./src/session/events.ts)、[终端](./src/terminal/chat.ts) |
 | 限流与并发控制 | 在临时 SQLite 中模拟模型响应。并发上限为 1 时取消排队的 B，只有 A 和 C 发出请求。上限为 2 时 8 个会话全部完成，峰值为 2。HTTP 429 按 `Retry-After` 等待，其他会话可先执行。排队超出总时限不会调用 SDK | [Provider 并发控制](./src/plugins/llm.ts)、[重试策略](./src/llm/request-policy.ts)、[响应头解析](./src/llm/deepseek.ts)、[请求调度与记录](./src/agent/request.ts) |
+| Trace 与成本分析 | 使用临时 SQLite 和模拟响应。一次提问调用工具后遇到 HTTP 503，主对话准备 2 次、尝试 3 次、重试 1 次，已上报 40 个 Token，另有 1 次用量未知。晚到的标题仍归第一轮，手动压缩独立统计，自动压缩归入触发轮次。分支不重算继承的用量，恢复后汇总一致 | [执行轨迹](./src/session/trace.ts)、[用量汇总](./src/session/usage.ts)、[费用估算](./src/llm/cost.ts)、[终端展示](./src/terminal/trace.ts) |
 
-当前[入口](./src/index.ts) 使用 `web` Profile，运行 `pnpm start` 会在 `.harness-lab/sessions.sqlite` 中创建 A、B、C 三个演示会话，逐一改名以跳过自动标题，再并发提问。B 排队时主动取消。正常运行会调用真实模型并产生用量。
+当前[入口](./src/index.ts) 使用 `web` Profile。运行 `pnpm start` 后，通过[终端会话选择](./src/terminal/select-session.ts)新建或恢复 `.harness-lab/sessions.sqlite` 中的会话，随后进入[连续对话](./src/terminal/chat.ts)。
 
-[终端会话选择](./src/terminal/select-session.ts)与[连续对话](./src/terminal/chat.ts)仍保留，当前演示未启用交互命令。接入交互入口后，`/preset` 查看预设，还未在已记录的预设下开始对话时可用 `/preset chat` 或 `/preset standard` 切换。`/model` 查看可选模型，`/model 模型名` 只切换当前会话。`/history` 显示轮次，`/fork 1` 从第 1 轮末尾分支，`/fork` 从最近一轮结束后分支。查看列表或历史、分支、`/rename 新标题`、选择预设和模型均不调用模型。发送消息时请求真实模型，首条有效提问还可能触发一次独立的标题请求。
+`/trace` 查看当前会话新增的执行记录和用量，`/trace 1` 只看第 1 轮。分支不重复计算继承的请求。`/preset` 查看预设，还未在已记录的预设下开始对话时可用 `/preset chat` 或 `/preset standard` 切换。`/model` 查看可选模型，`/model 模型名` 只切换当前会话。`/history` 显示轮次，`/fork 1` 从第 1 轮末尾分支，`/fork` 从最近一轮结束后分支。查看列表、历史或 Trace、分支、`/rename 新标题`、选择预设和模型均不调用模型。发送消息时请求真实模型，首条有效提问还可能触发一次独立的标题请求。
 
 ### 从现有代码接着学
 
@@ -88,6 +89,7 @@
 30. [buildForkSeed](./src/session/fork.ts) 按 `turn/end` 选取历史。默认分支还保留下一次输入或新轮次、步骤之前的独立事件，指定轮次时精确截止该轮结束。[SessionController.fork](./src/plugins/session-controller.ts) 通过 [Agent 工厂](./src/agent/factory.ts) 启动新的会话，[存储层](./src/session/sqlite.ts) 在同一事务内写入会话头、历史和继承标记。[Inbox](./src/agent/inbox.ts) 保留队列并清除原会话的领取状态。
 31. [sendPreparedRequest](./src/agent/request.ts) 先检查预算，再由 `generateWithRetry` 按 [Provider 配置](./bundles/base/cordis.patch.yml) 控制总时限和重试次数。[适配器](./src/llm/deepseek.ts) 关闭 SDK 自动重试。主请求的 `request/retry-scheduled` 和 `request/retry-started` 用 `requestSeq` 关联同一条 `request/prepared`，取消等待时只留下前者。
 32. [LlmService](./src/plugins/llm.ts) 为每个 Provider 创建共享信号量。`stream()` 等待名额时使用请求总时限，取得名额后开始单次计时，响应流结束时归还名额。[Agent](./src/agent/request.ts) 通过 `onQueued` 和 `onStart` 分别记录排队和重试开始。[getRetryDelayMs](./src/llm/request-policy.ts) 在重试次数允许时优先采用服务端给出的有效等待时间，超过上限则停止重试。
+33. [buildTrace](./src/session/trace.ts) 按准备事件序号关联排队、尝试、重试和结果，按用户消息序号找到标题所属轮次。[summarizeUsage](./src/session/usage.ts) 分用途汇总已上报的用量，单列未知用量与未定价次数。[estimateCost](./src/llm/cost.ts) 用本地价表估算已知部分的费用区间。
 
 ## 一次请求的完整流程
 
@@ -159,9 +161,8 @@
 
 - [x] **1. 模型请求超时与有限重试**　按 Provider 配置单次超时、总时限和重试间隔。主请求仅在输出正文前遇到临时故障时重试，不重复执行工具。区分用户取消与最终失败。
 - [x] **2. 限流与并发控制**　多个会话同时请求模型时限制并发，支持取消排队中的请求，处理服务端限流。
-- [ ] **3. 模型降级**　主模型暂时不可用时，按配置选择备用模型，记录实际使用的模型，保留用户的会话选择。
-- [ ] **4. Trace 与成本分析**　沿一次提问追踪各个 Step、工具调用、模型请求和重试，区分主对话、自动命名和压缩的用量与成本。
-- [ ] **5. 提示词版本与密钥管理**　定位请求使用的提示词版本，区分环境配置与敏感凭据，检查日志和会话记录中是否泄露密钥。
+- [x] **3. Trace 与成本分析**　沿一次提问追踪各个 Step、工具调用、模型请求和重试，区分主对话、自动命名和压缩的用量与成本。
+- [ ] **4. 提示词版本与密钥管理**　定位请求使用的提示词版本，区分环境配置与敏感凭据，检查日志和会话记录中是否泄露密钥。
 
 ## 第七阶段　API 与 Web
 

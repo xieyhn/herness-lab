@@ -2,6 +2,7 @@ import type { TokenUsage } from './types.ts'
 
 export type LlmFailure
   = | { kind: 'provider-not-registered' }
+    | { kind: 'missing-credential' }
     | { kind: 'context-budget-exceeded' }
     | { kind: 'stream' }
     | { kind: 'connection' }

@@ -71,7 +71,13 @@ async function generateWithRetry(
   }
 
   function recordStart() {
-    if (retry > 0) {
+    if (retry === 0) {
+      session.append({
+        type: 'request/started',
+        data: { requestSeq },
+      })
+    }
+    else {
       session.append({
         type: 'request/retry-started',
         data: { requestSeq, retry },
