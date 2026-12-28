@@ -4,7 +4,7 @@ import type { SessionEventOf } from '../session/events.ts'
 import type { TurnContext } from './types.ts'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { LlmError } from '../llm/error.ts'
-import { isTransientFailure } from '../llm/request-policy.ts'
+import { getRetryDelayMs } from '../llm/request-policy.ts'
 
 type RequestContext = Pick<TurnContext, 'agent' | 'signal'>
 
@@ -50,10 +50,6 @@ async function generateWithRetry(
     AbortSignal.timeout(policy.totalTimeoutMs),
   ])
 
-  const retryDelays = prepared.type === 'request/prepared'
-    ? policy.retryDelaysMs
-    : []
-
   const requestSeq = prepared.seq
 
   let retry = 0
@@ -64,38 +60,52 @@ async function generateWithRetry(
       return
 
     receivedText = true
-
     onTextDelta?.(text)
+  }
+
+  function recordQueue() {
+    session.append({
+      type: 'request/queued',
+      data: { requestSeq, retry },
+    })
+  }
+
+  function recordStart() {
+    if (retry > 0) {
+      session.append({
+        type: 'request/retry-started',
+        data: { requestSeq, retry },
+      })
+    }
+  }
+
+  const request = {
+    ...config,
+    ...modelContext,
+    signal: requestSignal,
   }
 
   while (true) {
     requestSignal.throwIfAborted()
 
-    const attemptSignal = AbortSignal.any([
-      requestSignal,
-      AbortSignal.timeout(policy.attemptTimeoutMs),
-    ])
-
     try {
-      const result = await llm.generate({
-        ...config,
-        ...modelContext,
-        signal: attemptSignal,
-      }, publishText)
-
-      attemptSignal.throwIfAborted()
-
-      return result
+      return await llm.generate(request, {
+        onQueued: recordQueue,
+        onStart: recordStart,
+        onTextDelta: publishText,
+      })
     }
     catch (error) {
       requestSignal.throwIfAborted()
 
-      const failure = describeFailure(error)
-      const delayMs = retryDelays[retry]
-
-      if (receivedText || delayMs === undefined || !isTransientFailure(failure)) {
+      if (prepared.type !== 'request/prepared' || receivedText)
         throw error
-      }
+
+      const failure = describeFailure(error)
+      const delayMs = getRetryDelayMs(policy, retry, failure)
+
+      if (delayMs === undefined)
+        throw error
 
       retry += 1
 
@@ -105,13 +115,6 @@ async function generateWithRetry(
       })
 
       await waitForRetry(delayMs, requestSignal)
-
-      requestSignal.throwIfAborted()
-
-      session.append({
-        type: 'request/retry-started',
-        data: { requestSeq, retry },
-      })
     }
   }
 }

@@ -160,6 +160,20 @@ function readTextDelta(event: Anthropic.MessageStreamEvent) {
     return event.delta.text
 }
 
+function readRetryAfterMs(headers?: Headers) {
+  const value = headers?.get('retry-after')?.trim()
+
+  if (!value)
+    return
+
+  const delayMs = /^\d+(?:\.\d+)?$/.test(value)
+    ? Number(value) * 1000
+    : Date.parse(value) - Date.now()
+
+  if (Number.isFinite(delayMs) && delayMs > 0)
+    return Math.ceil(delayMs)
+}
+
 export function createDeepSeekAdapter(): LlmAdapter {
   let client: Anthropic | undefined
 
@@ -199,6 +213,7 @@ export function createDeepSeekAdapter(): LlmAdapter {
 
       if (error instanceof Anthropic.APIError) {
         const { status } = error
+        const retryAfterMs = readRetryAfterMs(error.headers)
 
         const message = status === undefined
           ? 'DeepSeek 请求失败'
@@ -206,7 +221,11 @@ export function createDeepSeekAdapter(): LlmAdapter {
 
         throw new LlmError(
           message,
-          { kind: 'request', status },
+          {
+            kind: 'request',
+            status,
+            ...(retryAfterMs !== undefined && { retryAfterMs }),
+          },
           { cause: error },
         )
       }

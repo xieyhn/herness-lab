@@ -14,6 +14,8 @@
     - id: llm-deepseek
       name: ./src/plugins/llm-deepseek.ts
       config:
+        maxConcurrentRequests: 1
+        maxRetryAfterMs: 10000
         attemptTimeoutMs: 30000
         totalTimeoutMs: 75000
         retryDelaysMs: [500, 1000]

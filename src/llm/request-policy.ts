@@ -4,6 +4,8 @@ import z from 'zod'
 const durationMs = z.int().min(1).max(2_147_483_647)
 
 export const requestPolicySchema = z.strictObject({
+  maxConcurrentRequests: z.int().positive(),
+  maxRetryAfterMs: durationMs,
   attemptTimeoutMs: durationMs,
   totalTimeoutMs: durationMs,
   retryDelaysMs: z.array(durationMs),
@@ -11,7 +13,7 @@ export const requestPolicySchema = z.strictObject({
 
 export type RequestPolicy = z.infer<typeof requestPolicySchema>
 
-const transientStatuses = new Set([408, 500, 502, 503, 504])
+const transientStatuses = new Set([408, 429, 500, 502, 503, 504])
 
 export function isTransientFailure(failure: RequestFailure) {
   if (failure.kind === 'timeout' || failure.kind === 'connection')
@@ -20,4 +22,21 @@ export function isTransientFailure(failure: RequestFailure) {
   return failure.kind === 'request'
     && failure.status !== undefined
     && transientStatuses.has(failure.status)
+}
+
+export function getRetryDelayMs(
+  policy: RequestPolicy,
+  retry: number,
+  failure: RequestFailure,
+) {
+  const localDelayMs = policy.retryDelaysMs[retry]
+
+  if (localDelayMs === undefined || !isTransientFailure(failure))
+    return
+
+  if (failure.kind !== 'request' || failure.retryAfterMs === undefined)
+    return localDelayMs
+
+  if (failure.retryAfterMs <= policy.maxRetryAfterMs)
+    return failure.retryAfterMs
 }

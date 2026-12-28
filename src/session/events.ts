@@ -85,6 +85,11 @@ export interface SessionEventMap {
     usage: LlmResult['usage']
   }
 
+  'request/queued': {
+    requestSeq: number
+    retry: number
+  }
+
   'request/retry-scheduled': {
     requestSeq: number
     retry: number

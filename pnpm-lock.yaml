@@ -23,6 +23,9 @@ importers:
       p-limit:
         specifier: ^7.3.3
         version: 7.3.3
+      semaphore-mutex:
+        specifier: 2.0.0
+        version: 2.0.0
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -1492,6 +1495,10 @@ packages:
   scslre@0.3.0:
     resolution: {integrity: sha512-3A6sD0WYP7+QrjbfNA2FN3FsOaGGFoekCVgTyypy53gPxhbkCIjtO6YWgdrfM+n/8sI8JeXZOIxsHjMTNxQ4nQ==}
     engines: {node: ^14.0.0 || >=16.0.0}
+
+  semaphore-mutex@2.0.0:
+    resolution: {integrity: sha512-YoyL/9DDMeIb+O6Ieq1rfpFlu5ypmAUzdZclpBLZopsM/DQDOSrSp1b3wRQQM7wS+0Joe7HG0+prRwkWrRs4uQ==}
+    engines: {node: '>=22.12.0'}
 
   semver@7.8.6:
     resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
@@ -3296,6 +3303,8 @@ snapshots:
       '@eslint-community/regexpp': 4.12.4
       refa: 0.12.1
       regexp-ast-analysis: 0.7.1
+
+  semaphore-mutex@2.0.0: {}
 
   semver@7.8.6: {}
 

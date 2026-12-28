@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { RequestPolicy } from '../llm/request-policy.ts'
 import type { LlmAdapter, LlmRequest } from '../llm/types.ts'
 import { Service } from '@deepseek-ai/cordis'
+import Semaphore from 'semaphore-mutex'
 import { LlmError } from '../llm/error.ts'
 import { frozenSnapshot } from '../shared/snapshot.ts'
 
@@ -17,8 +18,18 @@ interface LlmProvider {
   requestPolicy: RequestPolicy
 }
 
+interface RegisteredProvider extends LlmProvider {
+  slots: Semaphore
+}
+
+interface GenerationHandlers {
+  onQueued?: () => void
+  onStart?: () => void
+  onTextDelta?: (text: string) => void
+}
+
 export default class LlmService extends Service {
-  private providers = new Map<string, LlmProvider>()
+  private providers = new Map<string, RegisteredProvider>()
 
   constructor(ctx: Context) {
     super(ctx, 'llm')
@@ -36,6 +47,7 @@ export default class LlmService extends Service {
         adapter,
         models: [...models],
         requestPolicy: frozenSnapshot(requestPolicy),
+        slots: new Semaphore(requestPolicy.maxConcurrentRequests),
       })
 
       return () => {
@@ -64,18 +76,50 @@ export default class LlmService extends Service {
     return this.requireProvider(provider).models.slice()
   }
 
-  stream({ provider, ...request }: LlmRequest) {
-    const { adapter } = this.requireProvider(provider)
+  async* stream(
+    { provider, ...request }: LlmRequest,
+    { onQueued, onStart }: Pick<GenerationHandlers, 'onQueued' | 'onStart'> = {},
+  ) {
+    const { adapter, slots, requestPolicy } = this.requireProvider(provider)
+    const { signal } = request
 
-    request.signal.throwIfAborted()
+    signal.throwIfAborted()
 
-    return adapter(request)
+    if (slots.getCurrentCount() >= slots.getMaxCount())
+      onQueued?.()
+
+    const permit = await slots.acquire({ signal })
+
+    try {
+      signal.throwIfAborted()
+
+      const attemptSignal = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(requestPolicy.attemptTimeoutMs),
+      ])
+
+      onStart?.()
+
+      for await (const chunk of adapter({ ...request, signal: attemptSignal })) {
+        attemptSignal.throwIfAborted()
+
+        yield chunk
+      }
+
+      attemptSignal.throwIfAborted()
+    }
+    finally {
+      slots.release(permit)
+    }
   }
 
-  async generate(request: LlmRequest, onTextDelta?: (text: string) => void) {
-    for await (const chunk of this.stream(request)) {
+  async generate(
+    request: LlmRequest,
+    handlers: GenerationHandlers = {},
+  ) {
+    for await (const chunk of this.stream(request, handlers)) {
       if (chunk.type === 'text-delta')
-        onTextDelta?.(chunk.text)
+        handlers.onTextDelta?.(chunk.text)
       else if (chunk.type === 'finish')
         return chunk.result
     }

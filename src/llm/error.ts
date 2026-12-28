@@ -6,7 +6,11 @@ export type LlmFailure
     | { kind: 'stream' }
     | { kind: 'connection' }
     | { kind: 'timeout' }
-    | { kind: 'request', status: number | undefined }
+    | {
+      kind: 'request'
+      status: number | undefined
+      retryAfterMs?: number
+    }
     | { kind: 'refusal' | 'invalid-response', usage: TokenUsage }
 
 export type RequestFailure = LlmFailure | { kind: 'unknown' }
