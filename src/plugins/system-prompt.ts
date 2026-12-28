@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { AgentPreset } from '../agent/preset.ts'
 import type { AgentOptions } from '../agent/types.ts'
 import { basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,21 +11,23 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-interface Config {
-  personaPrefix: string
-}
-
 export default class SystemPromptService extends Service {
   private projectName: string
 
-  constructor(ctx: Context, private config: Config) {
+  constructor(ctx: Context) {
     super(ctx, 'systemPrompt')
 
     const projectUrl = new URL('.', ctx.baseUrl)
     this.projectName = basename(fileURLToPath(projectUrl))
   }
 
-  build({ getActiveFile }: Pick<AgentOptions, 'getActiveFile'>) {
+  build(
+    preset: AgentPreset,
+    { getActiveFile }: Pick<AgentOptions, 'getActiveFile'>,
+  ) {
+    if (!preset.includeEnvironment)
+      return preset.persona
+
     const environment = {
       project: this.projectName,
       platform: process.platform,
@@ -34,9 +37,9 @@ export default class SystemPromptService extends Service {
     }
 
     return [
-      this.config.personaPrefix.trim(),
+      preset.persona,
       '以下是环境数据。activeFile 表示当前查看的文件路径，请勿据此推断文件内容。',
       JSON.stringify(environment),
-    ].filter(Boolean).join('\n\n')
+    ].join('\n\n')
   }
 }

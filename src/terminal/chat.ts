@@ -58,6 +58,35 @@ function handleModelCommand(
     : '没有这个模型，请用 /model 查看可选模型。\n')
 }
 
+function handlePresetCommand(agent: Agent, id: string) {
+  const presets = agent.ctx.agentPresets
+
+  if (!id) {
+    const { current, locked, ids } = presets.options(agent)
+
+    stdout.write(
+      `当前预设 ${current}（${locked ? '已锁定' : '可切换'}）\n`,
+    )
+
+    stdout.write(`预设列表 ${ids.join('、')}\n`)
+    return
+  }
+
+  switch (presets.select(agent, id)) {
+    case 'locked':
+      stdout.write('当前会话的预设已锁定，请新建会话选择其他预设。\n')
+      break
+
+    case 'unknown':
+      stdout.write('没有这个预设，请用 /preset 查看列表。\n')
+      break
+
+    case 'selected':
+      stdout.write(`当前会话已选择 ${id}\n`)
+      break
+  }
+}
+
 function bindOutput(agent: Agent) {
   let stepTokens: number | undefined
   let stepRequestSeq: number | undefined
@@ -85,14 +114,17 @@ function bindOutput(agent: Agent) {
         stepRequestSeq = undefined
         break
 
-      case 'request/prepared':
+      case 'request/prepared': {
         stepRequestSeq = event.seq
 
+        const { model, tools } = event.data.config
+
         stdout.write(
-          `[第 ${event.data.step} 步 · ${event.data.config.model}] 助手 > `,
+          `[第 ${event.data.step} 步 · ${model} · 工具 ${tools.length}] 助手 > `,
         )
 
         break
+      }
       case 'assistant/message':
         stepTokens = event.data.usage?.totalTokens
         break
@@ -145,7 +177,7 @@ export async function runTerminalChat(
 
   try {
     stdout.write(
-      '生成时按 Ctrl+C 停止，/history 查看历史，/model 查看模型，/model 模型名 切换，/rename 新标题 改名，/exit 退出。\n',
+      '首轮前用 /preset 选择预设，/model 切换模型，/history 查看历史，/rename 改名，Ctrl+C 停止生成，/exit 退出。\n',
     )
 
     terminal.prompt()
@@ -177,6 +209,9 @@ export async function runTerminalChat(
           controller,
           text.slice('/model'.length).trim(),
         )
+      }
+      else if (text === '/preset' || text.startsWith('/preset ')) {
+        handlePresetCommand(agent, text.slice('/preset'.length).trim())
       }
       else if (text) {
         agent.send(text)

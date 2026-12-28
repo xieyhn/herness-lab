@@ -22,8 +22,9 @@
 
     - id: system-prompt
       name: ./src/plugins/system-prompt.ts
-      config:
-        personaPrefix: ''
+
+    - id: agent-presets
+      name: ./src/plugins/agent-presets.ts
 
     - id: agent-loop
       name: ./src/plugins/agent-loop.ts

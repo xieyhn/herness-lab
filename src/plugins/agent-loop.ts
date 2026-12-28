@@ -6,6 +6,7 @@ export const inject = [
   'sessions',
   'sessionData',
   'systemPrompt',
+  'agentPresets',
   'llm',
   'tools',
 ]

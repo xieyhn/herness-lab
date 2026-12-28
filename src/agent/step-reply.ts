@@ -20,7 +20,13 @@ export async function generateStepReply(
 
   const lastRequest = events.findLast(event => event.type === 'request/prepared')
   const maxTokens = agent.options.maxTokens ?? lastRequest?.data.config.maxTokens ?? 256
-  const stepTools = agent.ctx.tools.captureForStep(agent.options.isToolVisible)
+  const { tools } = agent.ctx.agentPresets.current(session)
+  const stepTools = agent.ctx.tools.captureForStep((name) => {
+    if (tools !== 'all' && !tools.includes(name))
+      return false
+
+    return agent.options.isToolVisible?.(name) ?? true
+  })
 
   const config = {
     provider: selection.provider,

@@ -40,6 +40,8 @@ export function createAgentFactory(loopCtx: Context) {
 
   function createRuntime(session: Session, history: readonly SessionEvent[], options: AgentOptions) {
     loopCtx.agents.prepareTurnBoundary(session, history)
+    loopCtx.agentPresets.prepare(session, history)
+
     modelSelections.prepare(session, history)
     inboxes.prepare(session, history)
 

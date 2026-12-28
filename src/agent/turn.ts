@@ -17,7 +17,8 @@ async function runStep(
   agent.model.select(selection)
 
   const history = await session.readEvents()
-  const prompt = agent.ctx.systemPrompt.build(agent.options)
+  const preset = agent.ctx.agentPresets.current(session)
+  const prompt = agent.ctx.systemPrompt.build(preset, agent.options)
   const previousPrompt = history.findLast(event => event.type === 'system/message')
 
   signal.throwIfAborted()
@@ -104,6 +105,8 @@ export async function runTurn(context: TurnContext) {
 
   let reason: SessionEventMap['turn/end']['reason'] = 'completed'
   let step = 0
+
+  agent.ctx.agentPresets.recordForTurn(session)
 
   session.append({
     type: 'turn/start',

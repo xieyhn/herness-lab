@@ -1,3 +1,14 @@
-- id: system-prompt
+- id: agent-presets
   config:
-    personaPrefix: 你是一个代码助手 Agent。
+    defaultId: standard
+
+    presets:
+      standard:
+        persona: 你是一个代码助手 Agent。
+        includeEnvironment: true
+        tools: all
+
+      chat:
+        persona: 你是对话助手。根据用户提供的信息回答，无法读取本地项目。
+        includeEnvironment: false
+        tools: []

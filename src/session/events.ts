@@ -32,6 +32,7 @@ export type SummaryDecision
 
 export interface SessionEventMap {
   'agent/inbox/spliced': InboxSplice
+  'agent-preset/selected': { agentPreset: string }
   'model/selection': ModelSelection
 
   'turn/start': TurnPosition & { maxStepsPerTurn: number }
