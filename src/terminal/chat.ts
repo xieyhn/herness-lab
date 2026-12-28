@@ -173,6 +173,28 @@ function bindOutput(agent: Agent) {
         break
       }
 
+      case 'request/retry-scheduled': {
+        const { requestSeq, retry, delayMs, failure } = event.data
+
+        if (requestSeq === stepRequestSeq) {
+          const reason = failure.kind === 'request'
+            ? `HTTP ${failure.status}`
+            : failure.kind
+
+          stdout.write(
+            `\n[${reason} · ${delayMs} ms 后第 ${retry} 次重试]\n`,
+          )
+        }
+
+        break
+      }
+
+      case 'request/retry-started':
+        if (event.data.requestSeq === stepRequestSeq)
+          stdout.write('助手 > ')
+
+        break
+
       case 'request/failed': {
         const { failure } = event.data
 

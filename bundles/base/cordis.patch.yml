@@ -13,6 +13,10 @@
 
     - id: llm-deepseek
       name: ./src/plugins/llm-deepseek.ts
+      config:
+        attemptTimeoutMs: 30000
+        totalTimeoutMs: 75000
+        retryDelaysMs: [500, 1000]
 
     - id: tools
       name: ./src/plugins/tools.ts

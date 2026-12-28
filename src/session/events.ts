@@ -1,6 +1,6 @@
 import type { JSONType } from 'zod'
 import type { ContextBudget } from '../llm/context-budget.ts'
-import type { LlmFailure } from '../llm/error.ts'
+import type { RequestFailure } from '../llm/error.ts'
 import type { LlmConfig, LlmResult, ModelContext } from '../llm/types.ts'
 import type { ModelMessage, TextBlock, ToolCallBlock, ToolResultBlock } from '../message/types.ts'
 import type { UserMessage } from '../message/user-message.ts'
@@ -85,10 +85,23 @@ export interface SessionEventMap {
     usage: LlmResult['usage']
   }
 
+  'request/retry-scheduled': {
+    requestSeq: number
+    retry: number
+    delayMs: number
+    failure: RequestFailure
+  }
+
+  'request/retry-started': {
+    requestSeq: number
+    retry: number
+  }
+
   'request/failed': {
     requestSeq: number
-    failure: Readonly<LlmFailure | { kind: 'timeout' | 'unknown' }>
+    failure: RequestFailure
   }
+
   'assistant/message': AssistantMessage
 
   'tool/call': StepPosition & { call: ToolCallBlock }

@@ -4,9 +4,9 @@
 
 **目标**　用 Node.js、TypeScript 和 Cordis 独立实现一个可以连续对话、调用工具、恢复会话并部署的 AI 应用。以 DeepSeek Harness 为参考，通过实际请求理解每个环节的设计取舍。
 
-**当前进度**　第五阶段已结束，共完成 6 课。下一课是第六阶段第 1 课「模型请求超时与有限重试」。继续通过 [src/index.ts](./src/index.ts) 在终端验证，Web 界面留到第七阶段。
+**当前进度**　第六阶段第 1 课「模型请求超时与有限重试」已完成。下一课是第 2 课「限流与并发控制」。继续通过 [src/index.ts](./src/index.ts) 在终端验证，Web 界面留到第七阶段。
 
-**近期验收**　模型在输出首段正文前遇到可恢复的临时故障，应用在配置的次数和时间限制内重试同一次模型请求。用户取消后立即停止等待，已输出正文时不自动重试。一次提问只记录一条用户消息，已执行的工具不会因模型重试而再次执行。
+**近期验收**　多个会话共用一个 Provider 时，正在请求模型的数量不超过配置上限。排队时可以单独取消，等待重试时释放并发名额。收到 HTTP 429 时按服务端提示或本地策略有限重试，排队和重试等待都计入请求总时限。
 
 ## 已完成的基础
 
@@ -47,6 +47,7 @@
 | 会话级模型切换 | 使用临时 SQLite 数据库和模拟模型响应，切换后先退出，再用新进程恢复，下一次主请求使用 Pro 并保留 Flash 历史。来回切换但未提问时不加提示。无效选择不写入，手动压缩使用当前模型，新会话沿用配置默认值 | [Provider 目录](./src/plugins/llm.ts)、[模型选择](./src/agent/model.ts)、[会话管理](./src/plugins/session-controller.ts)、[轮次执行](./src/agent/turn.ts)、[手动压缩](./src/agent/compact-history.ts)、[终端](./src/terminal/chat.ts) |
 | 会话 Preset 选择与锁定 | 使用临时 SQLite 数据库和模拟模型响应。`standard` 成功读取并回传真实依赖，`chat` 不提供项目环境和工具，并拒绝未开放的工具调用。历史会话未记录预设时仍可选择，已锁定的预设跨进程恢复，模型可独立切换 | [预设配置](./bundles/web/cordis.patch.yml)、[预设状态](./src/agent/preset.ts)、[预设服务](./src/plugins/agent-presets.ts)、[系统提示词](./src/plugins/system-prompt.ts)、[工具筛选](./src/agent/step-reply.ts) |
 | 会话分支（Session Fork） | 临时 SQLite 和模拟模型响应验证了指定轮次、默认切点和再次分支。分支沿用原工具结果与锁定的预设，原会话和分支重启后保留各自的第 2 轮与模型。写入重复事件序号时，会话头与事件一起回滚 | [分支历史](./src/session/fork.ts)、[会话创建](./src/plugins/session-controller.ts)、[写入事务](./src/session/sqlite.ts)、[终端切换](./src/terminal/chat.ts) |
+| 模型请求超时与有限重试 | 临时 SQLite 和模拟模型响应验证了单次超时后重试、总超时、取消等待和正文输出后停止重试。连续 3 次 HTTP 503 只记录 1 次最终失败。工具结果回传后重试使用相同的请求体，用户消息和工具调用各记录 1 次。标题与摘要只尝试 1 次 | [请求策略](./src/llm/request-policy.ts)、[模型请求](./src/agent/request.ts)、[错误分类](./src/llm/deepseek.ts)、[事件](./src/session/events.ts)、[终端](./src/terminal/chat.ts) |
 
 当前入口通过 `web` Profile 将会话写入 `.harness-lab/sessions.sqlite`。`pnpm start` 列出会话，按编号继续、输入 `0` 新建或 `q` 退出。`pnpm start <会话ID>` 直接打开指定会话。`/preset` 查看预设，还未在已记录的预设下开始对话时可用 `/preset chat` 或 `/preset standard` 切换。`/model` 查看可选模型，`/model 模型名` 只切换当前会话。`/history` 显示轮次，`/fork 1` 从第 1 轮末尾分支，`/fork` 从最近一轮结束后分支。查看列表或历史、分支、`/rename 新标题`、选择预设和模型均不调用模型。发送消息时请求真实模型，首条有效提问还可能触发一次独立的标题请求。
 
@@ -82,6 +83,7 @@
 28. [SessionController.selectModel](./src/plugins/session-controller.ts) 从 [Provider](./src/plugins/llm-deepseek.ts) 声明的列表校验模型，调用 [AgentModel.select](./src/agent/model.ts) 记录选择。[runStep](./src/agent/turn.ts) 在首次等待前确定模型，和上一条主请求比较。发生切换时在用户输入之后追加 `source.kind` 为 `model-selection` 的提示，[终端历史](./src/terminal/chat.ts) 隐藏这条提示。
 29. [AgentPresetService](./src/plugins/agent-presets.ts) 在 Agent 发布前准备预设状态。[runTurn](./src/agent/turn.ts) 在 `turn/start` 前补记默认选择，[advancePreset](./src/agent/preset.ts) 在预设已记录时锁定选择。[系统提示词](./src/plugins/system-prompt.ts) 按预设决定是否提供环境信息，[请求准备](./src/agent/step-reply.ts) 同时应用预设和 Agent 的工具范围。
 30. [buildForkSeed](./src/session/fork.ts) 按 `turn/end` 选取历史。默认分支还保留下一次输入或新轮次、步骤之前的独立事件，指定轮次时精确截止该轮结束。[SessionController.fork](./src/plugins/session-controller.ts) 通过 [Agent 工厂](./src/agent/factory.ts) 启动新的会话，[存储层](./src/session/sqlite.ts) 在同一事务内写入会话头、历史和继承标记。[Inbox](./src/agent/inbox.ts) 保留队列并清除原会话的领取状态。
+31. [sendPreparedRequest](./src/agent/request.ts) 先检查预算，再由 `generateWithRetry` 按 [Provider 配置](./bundles/base/cordis.patch.yml) 控制总时限和单次时限。[适配器](./src/llm/deepseek.ts) 关闭 SDK 自动重试。主请求的 `request/retry-scheduled` 和 `request/retry-started` 用 `requestSeq` 关联同一条 `request/prepared`，取消等待时只留下前者。
 
 ## 一次请求的完整流程
 
@@ -90,7 +92,8 @@
   → 开始 Step 并确认领取 → 记录本步输入 → 收集系统提示词与工具声明 → 达到阈值时裁剪历史工具结果 → 重新估算并按需生成摘要 → 按预算选择摘要与历史轮次 → 记录范围、配置和预算
   → 超限时记录失败并结束本轮，预算充足时请求模型
       ├─ 用户停止 → 保留已分发的非空正文 → 结束 Step 和 Turn → 等待后续输入或处理新的唤醒请求
-      ├─ 调用失败 → 记录失败原因 → 结束 Step 和 Turn
+      ├─ 主请求尚未输出正文且符合重试策略 → 等待后重发同一份请求
+      ├─ 最终调用失败 → 记录失败原因 → 结束 Step 和 Turn
       ├─ 按工具分组 → 记录调用并校验执行 → 按调用顺序记录完整结果及可选预览 → 结束 Step → 准备下一个 Step
       └─ 实时分发正文 → 记录最终回答和用量 → 结束 Step → 处理待补充的输入，或结束 Turn 并检查下一轮队列
 ```
@@ -150,7 +153,7 @@
 
 ## 第六阶段　工程化与运行分析
 
-- [ ] **1. 模型请求超时与有限重试**　从[发送模型请求](./src/agent/request.ts)中的固定 30 秒超时入手，让超时和重试次数可配置。区分临时故障、不可重试的错误和用户取消，避免重放整轮对话。
+- [x] **1. 模型请求超时与有限重试**　按 Provider 配置单次超时、总时限和重试间隔。主请求仅在输出正文前遇到临时故障时重试，不重复执行工具。区分用户取消与最终失败。
 - [ ] **2. 限流与并发控制**　多个会话同时请求模型时限制并发，支持取消排队中的请求，处理服务端限流。
 - [ ] **3. 模型降级**　主模型暂时不可用时，按配置选择备用模型，记录实际使用的模型，保留用户的会话选择。
 - [ ] **4. Trace 与成本分析**　沿一次提问追踪各个 Step、工具调用、模型请求和重试，区分主对话、自动命名和压缩的用量与成本。

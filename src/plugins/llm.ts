@@ -1,7 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { RequestPolicy } from '../llm/request-policy.ts'
 import type { LlmAdapter, LlmRequest } from '../llm/types.ts'
 import { Service } from '@deepseek-ai/cordis'
 import { LlmError } from '../llm/error.ts'
+import { frozenSnapshot } from '../shared/snapshot.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -12,6 +14,7 @@ declare module '@deepseek-ai/cordis' {
 interface LlmProvider {
   adapter: LlmAdapter
   models: string[]
+  requestPolicy: RequestPolicy
 }
 
 export default class LlmService extends Service {
@@ -21,7 +24,10 @@ export default class LlmService extends Service {
     super(ctx, 'llm')
   }
 
-  registerProvider(provider: string, { adapter, models }: LlmProvider) {
+  registerProvider(
+    provider: string,
+    { adapter, models, requestPolicy }: LlmProvider,
+  ) {
     return this.ctx.effect(() => {
       if (this.providers.has(provider))
         throw new Error(`Provider 已注册 ${provider}`)
@@ -29,6 +35,7 @@ export default class LlmService extends Service {
       this.providers.set(provider, {
         adapter,
         models: [...models],
+        requestPolicy: frozenSnapshot(requestPolicy),
       })
 
       return () => {
@@ -47,6 +54,10 @@ export default class LlmService extends Service {
     }
 
     return entry
+  }
+
+  getRequestPolicy(provider: string) {
+    return this.requireProvider(provider).requestPolicy
   }
 
   listModels(provider: string) {

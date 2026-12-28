@@ -1,9 +1,16 @@
+import type { RequestFailure } from '../llm/error.ts'
 import type { ModelContext } from '../llm/types.ts'
-import type { SessionEventMap, SessionEventOf } from '../session/events.ts'
+import type { SessionEventOf } from '../session/events.ts'
 import type { TurnContext } from './types.ts'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { LlmError } from '../llm/error.ts'
+import { isTransientFailure } from '../llm/request-policy.ts'
 
-function describeFailure(error: unknown): SessionEventMap['request/failed']['failure'] {
+type RequestContext = Pick<TurnContext, 'agent' | 'signal'>
+
+type PreparedRequest = SessionEventOf<'request/prepared' | 'compaction/prepared' | 'title/prepared'>
+
+function describeFailure(error: unknown): RequestFailure {
   if (error instanceof LlmError)
     return error.failure
 
@@ -13,20 +20,113 @@ function describeFailure(error: unknown): SessionEventMap['request/failed']['fai
   return { kind: 'unknown' }
 }
 
-export async function sendPreparedRequest(
-  { agent, signal }: Pick<TurnContext, 'agent' | 'signal'>,
-  prepared: SessionEventOf<'request/prepared' | 'compaction/prepared' | 'title/prepared'>,
+async function waitForRetry(
+  delayMs: number,
+  signal: AbortSignal,
+) {
+  try {
+    await sleep(delayMs, undefined, { signal })
+  }
+  catch (error) {
+    signal.throwIfAborted()
+    throw error
+  }
+}
+
+async function generateWithRetry(
+  { agent, signal }: RequestContext,
+  prepared: PreparedRequest,
   modelContext: ModelContext,
   onTextDelta?: (text: string) => void,
 ) {
   const { session } = agent
-  const { config, budget } = prepared.data
+  const { llm } = agent.ctx
+  const { config } = prepared.data
 
-  const timeout = AbortSignal.timeout(30_000)
-  const requestSignal = AbortSignal.any([signal, timeout])
+  const policy = llm.getRequestPolicy(config.provider)
+
+  const requestSignal = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(policy.totalTimeoutMs),
+  ])
+
+  const retryDelays = prepared.type === 'request/prepared'
+    ? policy.retryDelaysMs
+    : []
+
+  const requestSeq = prepared.seq
+
+  let retry = 0
+  let receivedText = false
+
+  function publishText(text: string) {
+    if (!text)
+      return
+
+    receivedText = true
+
+    onTextDelta?.(text)
+  }
+
+  while (true) {
+    requestSignal.throwIfAborted()
+
+    const attemptSignal = AbortSignal.any([
+      requestSignal,
+      AbortSignal.timeout(policy.attemptTimeoutMs),
+    ])
+
+    try {
+      const result = await llm.generate({
+        ...config,
+        ...modelContext,
+        signal: attemptSignal,
+      }, publishText)
+
+      attemptSignal.throwIfAborted()
+
+      return result
+    }
+    catch (error) {
+      requestSignal.throwIfAborted()
+
+      const failure = describeFailure(error)
+      const delayMs = retryDelays[retry]
+
+      if (receivedText || delayMs === undefined || !isTransientFailure(failure)) {
+        throw error
+      }
+
+      retry += 1
+
+      session.append({
+        type: 'request/retry-scheduled',
+        data: { requestSeq, retry, delayMs, failure },
+      })
+
+      await waitForRetry(delayMs, requestSignal)
+
+      requestSignal.throwIfAborted()
+
+      session.append({
+        type: 'request/retry-started',
+        data: { requestSeq, retry },
+      })
+    }
+  }
+}
+
+export async function sendPreparedRequest(
+  context: RequestContext,
+  prepared: PreparedRequest,
+  modelContext: ModelContext,
+  onTextDelta?: (text: string) => void,
+) {
+  const { agent, signal } = context
+  const { budget } = prepared.data
 
   try {
-    requestSignal.throwIfAborted()
+    signal.throwIfAborted()
 
     if (budget.remainingInputTokens < 0) {
       throw new LlmError(
@@ -35,26 +135,28 @@ export async function sendPreparedRequest(
       )
     }
 
-    const result = await agent.ctx.llm.generate({
-      ...config,
-      ...modelContext,
-      signal: requestSignal,
-    }, onTextDelta)
-
-    requestSignal.throwIfAborted()
-
-    return result
+    return await generateWithRetry(
+      context,
+      prepared,
+      modelContext,
+      onTextDelta,
+    )
   }
   catch (error) {
-    if (!signal.aborted) {
-      session.append({
-        type: 'request/failed',
-        data: {
-          requestSeq: prepared.seq,
-          failure: describeFailure(error),
-        },
-      })
-    }
+    signal.throwIfAborted()
+
+    const failure = describeFailure(error)
+
+    agent.session.append({
+      type: 'request/failed',
+      data: {
+        requestSeq: prepared.seq,
+        failure,
+      },
+    })
+
+    if (failure.kind === 'timeout')
+      throw new LlmError('模型请求超时', failure, { cause: error })
 
     throw error
   }

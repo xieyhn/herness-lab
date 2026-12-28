@@ -191,8 +191,25 @@ export function createDeepSeekAdapter(): LlmAdapter {
     catch (error) {
       signal.throwIfAborted()
 
-      if (error instanceof Anthropic.APIError)
-        throw new LlmError('DeepSeek 请求失败', { kind: 'request', status: error.status }, { cause: error })
+      if (error instanceof Anthropic.APIConnectionTimeoutError)
+        throw new LlmError('DeepSeek 连接超时', { kind: 'timeout' }, { cause: error })
+
+      if (error instanceof Anthropic.APIConnectionError)
+        throw new LlmError('DeepSeek 连接失败', { kind: 'connection' }, { cause: error })
+
+      if (error instanceof Anthropic.APIError) {
+        const { status } = error
+
+        const message = status === undefined
+          ? 'DeepSeek 请求失败'
+          : `DeepSeek 请求失败（HTTP ${status}）`
+
+        throw new LlmError(
+          message,
+          { kind: 'request', status },
+          { cause: error },
+        )
+      }
 
       if (error instanceof Anthropic.AnthropicError)
         throw new LlmError('DeepSeek 流式响应读取失败', { kind: 'stream' }, { cause: error })
