@@ -1,9 +1,12 @@
 import type { RunResult, TurnInput } from './run.ts'
 import type { RunControl } from './step.ts'
-import type { SessionCatalog, SessionSelection } from './store.ts'
+import type { SessionCatalog, SessionSelection, TurnSnapshot } from './store.ts'
 import { createAgentSession } from './session.ts'
 
-export function createAgentRuntime<Config, Result extends RunResult>(
+export function createAgentRuntime<
+  Config extends { snapshot: TurnSnapshot },
+  Result extends RunResult,
+>(
   catalog: SessionCatalog,
   resolveSelection: (selection: SessionSelection) => Config,
   execute: (config: Config, input: TurnInput, control: RunControl) => Promise<Result>,
@@ -47,17 +50,17 @@ export function createAgentRuntime<Config, Result extends RunResult>(
     const store = await catalog.open(id)
     ensureRuntimeOpen()
 
-    async function run(input: TurnInput, control: RunControl) {
-      ensureRuntimeOpen()
+    function prepareRun(selection: SessionSelection) {
+      const config = resolveSelection(selection)
 
-      const selection = await catalog.getSelection(id)
+      return {
+        snapshot: config.snapshot,
 
-      ensureRuntimeOpen()
-
-      return execute(resolveSelection(selection), input, control)
+        run: (input: TurnInput, control: RunControl) => execute(config, input, control),
+      }
     }
 
-    const session = createAgentSession(run, store, {
+    const session = createAgentSession(prepareRun, store, {
       ensureOpen: () => {
         ensureRuntimeOpen()
 

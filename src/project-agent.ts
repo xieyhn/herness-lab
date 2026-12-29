@@ -70,7 +70,7 @@ export function createProjectAgent({ catalog, models, cwd, maxSteps = 3 }: Proje
           abortSignal: signal,
           maxRetries: 0,
 
-          // 由 runStep 处理流中的错误，避免默认日志输出原始异常。
+          // 由 requestModel 处理流中的错误，避免默认日志输出原始异常。
           onError: () => undefined,
         }),
 

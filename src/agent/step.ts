@@ -1,5 +1,5 @@
 import type { FinishReason, LanguageModelUsage, ModelMessage, StaticToolCall, streamText, ToolResultPart, ToolSet } from 'ai'
-import type { RecordProgress } from './store.ts'
+import type { ResponseMessage } from './messages.ts'
 import { AISDKError, APICallError } from 'ai'
 
 export interface RunControl {
@@ -16,7 +16,7 @@ type Interruption = 'aborted' | 'request-failed'
 
 export type StepRecord = {
   inputCount: number
-  outputMessages: ModelMessage[]
+  outputMessages: ResponseMessage[]
   text: string
 } & (
   | { finishReason: FinishReason, usage: LanguageModelUsage }
@@ -28,25 +28,21 @@ export type StepRecord = {
   }
 )
 
-type StepExecution = StepRecord & {
-  localResults?: ToolResultPart[]
-}
-
-export async function runStep<Tools extends ToolSet>(
+export async function requestModel<Tools extends ToolSet>(
   messages: ModelMessage[],
-  { generate, executeTool, signal, onText }: StepActions<Tools> & RunControl,
-  record: RecordProgress,
-): Promise<StepExecution> {
+  generate: StepActions<Tools>['generate'],
+  { signal, onText }: RunControl,
+): Promise<{ step: StepRecord, calls: StaticToolCall<Tools>[] }> {
   const inputCount = messages.length
   let text = ''
 
-  function interrupted(interruption: Interruption, error?: unknown): StepRecord {
-    const outputMessages: ModelMessage[] = []
+  function interrupted(interruption: Interruption, error?: unknown) {
+    const outputMessages: ResponseMessage[] = []
 
     if (text)
       outputMessages.push({ role: 'assistant', content: text })
 
-    return {
+    const step: StepRecord = {
       inputCount,
       outputMessages,
       text,
@@ -57,55 +53,12 @@ export async function runStep<Tools extends ToolSet>(
         ? error.statusCode
         : undefined,
     }
-  }
 
-  function skippedToolOutput(): ToolResultPart['output'] {
-    return {
-      type: 'error-text',
-      value: '用户已停止，本次调用未执行',
-    }
-  }
-
-  async function runTool(call: StaticToolCall<Tools>, position: number) {
-    const { toolCallId, toolName, input } = call
-
-    const invocation = {
-      toolCallId,
-      toolName,
-      input,
-      position,
-    }
-
-    if (signal.aborted) {
-      const output = skippedToolOutput()
-
-      await record({ type: 'tool-skipped', ...invocation, output })
-
-      return output
-    }
-
-    await record({ type: 'tool-start', ...invocation })
-
-    const skipped = signal.aborted
-
-    const output = skipped
-      ? skippedToolOutput()
-      : await executeTool(call)
-
-    await record({
-      type: 'tool-end',
-      toolCallId,
-      outcome: skipped ? 'skipped' : 'returned',
-      output,
-    })
-
-    return output
+    return { step, calls: [] }
   }
 
   if (signal.aborted)
     return interrupted('aborted')
-
-  let result
 
   try {
     const generation = generate(messages, signal)
@@ -126,7 +79,18 @@ export async function runStep<Tools extends ToolSet>(
     if (signal.aborted)
       return interrupted('aborted')
 
-    result = await generation.finalStep
+    const result = await generation.finalStep
+
+    return {
+      step: {
+        inputCount,
+        outputMessages: result.response.messages,
+        text: result.text,
+        finishReason: result.finishReason,
+        usage: result.usage,
+      },
+      calls: result.staticToolCalls,
+    }
   }
   catch (error) {
     if (signal.aborted)
@@ -136,29 +100,5 @@ export async function runStep<Tools extends ToolSet>(
       throw error
 
     return interrupted('request-failed', error)
-  }
-
-  const localResults: ToolResultPart[] = []
-
-  if (result.finishReason === 'tool-calls') {
-    for (const [position, call] of result.staticToolCalls.entries()) {
-      const output = await runTool(call, position)
-
-      localResults.push({
-        type: 'tool-result',
-        toolCallId: call.toolCallId,
-        toolName: call.toolName,
-        output,
-      })
-    }
-  }
-
-  return {
-    inputCount,
-    outputMessages: result.response.messages,
-    localResults,
-    text: result.text,
-    finishReason: result.finishReason,
-    usage: result.usage,
   }
 }

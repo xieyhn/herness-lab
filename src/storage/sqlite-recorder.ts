@@ -1,7 +1,6 @@
 import type { UserModelMessage } from 'ai'
 import type { DatabaseSync } from 'node:sqlite'
-import type { StepRecord } from '../agent/step.ts'
-import type { TurnRecorder, TurnSnapshot } from '../agent/store.ts'
+import type { ModelEnd, TurnRecorder, TurnSnapshot } from '../agent/store.ts'
 import { createSqliteStepWriter } from './sqlite-steps.ts'
 import { createSqliteToolWriter } from './sqlite-tools.ts'
 import { writeTransaction } from './sqlite-transaction.ts'
@@ -16,15 +15,17 @@ export function createSqliteTurnRecorder(
   sessionId: string,
   userMessage: UserModelMessage,
   snapshot: TurnSnapshot,
+  lastTurnId: number | null,
 ): TurnRecorder {
   const beginStep = createSqliteStepWriter(
     db,
     sessionId,
     userMessage,
     snapshot,
+    lastTurnId,
   )
 
-  const writeTool = createSqliteToolWriter(db)
+  const { planCalls, recordTool } = createSqliteToolWriter(db)
 
   const updateStep = db.prepare(`
     UPDATE steps
@@ -40,12 +41,6 @@ export function createSqliteTurnRecorder(
     WHERE id = ?
       AND finish_reason IS NULL
       AND interruption IS NULL
-      AND NOT EXISTS (
-        SELECT 1
-        FROM tool_calls c
-        WHERE c.step_id = steps.id
-          AND c.outcome IS NULL
-      )
   `)
 
   const insertMessage = db.prepare(`
@@ -84,13 +79,13 @@ export function createSqliteTurnRecorder(
               SELECT 1
               FROM tool_calls c
               WHERE c.step_id = s.id
-                AND c.outcome IS NULL
+                AND c.output_json IS NULL
             )
           )
       )
   `)
 
-  function finishStep(active: ActiveStep, step: StepRecord) {
+  function saveModelResponse(active: ActiveStep, { step, calls }: ModelEnd) {
     const interrupted = step.finishReason === null
       ? step
       : undefined
@@ -119,7 +114,7 @@ export function createSqliteTurnRecorder(
       )
 
       if (result.changes !== 1)
-        throw new Error(`步骤已结束或仍有工具结果未确认`)
+        throw new Error('步骤不存在或已有模型响应')
 
       for (const [index, message] of step.outputMessages.entries()) {
         insertMessage.run(
@@ -128,6 +123,8 @@ export function createSqliteTurnRecorder(
           JSON.stringify(message),
         )
       }
+
+      planCalls(active.id, calls)
     })
   }
 
@@ -136,10 +133,7 @@ export function createSqliteTurnRecorder(
 
   const record: TurnRecorder['record'] = async (event) => {
     if (event.type === 'step-start') {
-      if (active)
-        throw new Error(`上一步尚未结束`)
-
-      const ids = await beginStep(event)
+      const ids = beginStep(turnId, event)
 
       turnId = ids.turnId
 
@@ -154,14 +148,12 @@ export function createSqliteTurnRecorder(
     if (!active)
       throw new Error(`没有正在执行的步骤`)
 
-    if (event.type === 'step-end') {
-      finishStep(active, event.step)
-      active = undefined
+    if (event.type === 'model-end') {
+      saveModelResponse(active, event)
       return
     }
 
-    // tool progress
-    writeTool(active.id, event)
+    recordTool(active.id, event)
   }
 
   const finish: TurnRecorder['finish'] = async (turn) => {

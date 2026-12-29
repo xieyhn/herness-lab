@@ -1,9 +1,9 @@
-import type { ToolResultPart, UserModelMessage } from 'ai'
+import type { ToolCallPart, ToolResultPart, UserModelMessage } from 'ai'
 import type { RunResult } from './run.ts'
-import type { Turn } from './session.ts'
 import type { StepRecord } from './step.ts'
 import { assistantModelMessageSchema, toolModelMessageSchema, userModelMessageSchema } from 'ai'
 import z from 'zod'
+import { assistantText, buildStepMessages } from './messages.ts'
 
 export interface StepStart {
   type: 'step-start'
@@ -11,45 +11,51 @@ export interface StepStart {
   supplements: UserModelMessage[]
 }
 
-interface ToolInvocation {
-  toolCallId: string
-  toolName: string
-  input: unknown
-  position: number
+export interface ModelEnd {
+  type: 'model-end'
+  step: StepRecord
+  calls: ToolCallPart[]
 }
 
-type ToolOutput = ToolResultPart['output']
-
 export type ToolProgress
-  = | (ToolInvocation & { type: 'tool-start' })
-    | (ToolInvocation & { type: 'tool-skipped', output: ToolOutput })
+  = | { type: 'tool-start', toolCallId: string }
     | {
       type: 'tool-end'
       toolCallId: string
       outcome: 'returned' | 'skipped'
-      output: ToolOutput
+      output: ToolResultPart['output']
     }
 
-export type Progress
-  = | StepStart
-    | ToolProgress
-    | { type: 'step-end', step: StepRecord }
+export type Progress = StepStart | ModelEnd | ToolProgress
 
 export type RecordProgress = (event: Progress) => Promise<void>
 
+export interface TurnEnd {
+  reason: RunResult['reason']
+  text: string
+  unusedSupplementCount: number
+}
+
 export interface TurnRecorder {
   record: RecordProgress
-  finish: (turn: Turn<RunResult>) => Promise<void>
+  finish: (end: TurnEnd) => Promise<void>
+}
+
+export interface TurnContext {
+  selection: SessionSelection
+  history: HistoryTurn[]
+  lastTurnId: number | null
 }
 
 export interface SessionStore {
   id: string
-
-  checkReady: () => Promise<void>
-
+  loadTurnContext: () => Promise<TurnContext>
   getTurns: () => Promise<SavedTurn[]>
-
-  prepareTurn: (userMessage: UserModelMessage) => TurnRecorder
+  prepareTurn: (
+    userMessage: UserModelMessage,
+    snapshot: TurnSnapshot,
+    lastTurnId: number | null,
+  ) => TurnRecorder
 }
 
 export interface SessionSummary {
@@ -68,8 +74,6 @@ export interface SessionCatalog {
 
   open: (id: string) => Promise<SessionStore>
 
-  getSelection: (id: string) => Promise<SessionSelection>
-
   setSelection: (id: string, selection: SessionSelection) => Promise<void>
 }
 
@@ -80,30 +84,66 @@ export const selectionSchema = z.object({
 
 export type SessionSelection = z.infer<typeof selectionSchema>
 
-export interface TurnSnapshot extends SessionSelection {
-  modelId: string
-  instructions: string
-  toolNames: string[]
-}
+const snapshotSchema = selectionSchema.extend({
+  modelId: z.string(),
+  instructions: z.string(),
+  toolNames: z.array(z.string()),
+})
 
-export const savedTurnSchema = z.looseObject({
+export type TurnSnapshot = z.infer<typeof snapshotSchema>
+
+const count = z.int().nonnegative()
+
+const stepMessages = z.object({
+  supplements: z.array(userModelMessageSchema),
+  modelMessages: z.array(z.union([
+    assistantModelMessageSchema,
+    toolModelMessageSchema,
+  ])),
+  localResults: z.preprocess(content => ({ role: 'tool', content }), toolModelMessageSchema),
+}).transform(({ supplements, modelMessages, localResults }) => ({
+  supplements,
+  outputMessages: buildStepMessages(modelMessages, localResults.content),
+}))
+
+export const historyTurnSchema = z.object({
+  id: z.int().positive(),
   userMessage: userModelMessageSchema,
-  unusedSupplementCount: z.int().nonnegative(),
-  reason: z.string(),
+  steps: z.array(stepMessages).min(1),
+})
+
+export type HistoryTurn = z.infer<typeof historyTurnSchema>
+
+const savedStepSchema = z.object({
+  stepNo: z.int().positive(),
+  inputCount: count,
+  messages: stepMessages,
+  finishReason: z.string().nullable(),
+  interruption: z.enum(['aborted', 'request-failed']).nullable(),
+  httpStatus: z.int().nullable(),
+  usage: z.object({
+    inputTokens: count.nullable(),
+    outputTokens: count.nullable(),
+    totalTokens: count.nullable(),
+    details: z.record(z.string(), z.json()),
+  }).nullable(),
+}).transform(({ messages, ...step }) => ({
+  ...step,
+  ...messages,
+  text: assistantText(messages.outputMessages),
+}))
+
+export const savedTurnSchema = historyTurnSchema.extend({
+  ...snapshotSchema.shape,
+  unusedSupplementCount: count,
+  reason: z.string().min(1),
   text: z.string(),
-  steps: z.array(z.looseObject({
-    inputCount: z.int().nonnegative(),
-    supplements: z.array(userModelMessageSchema),
-    outputMessages: z.array(z.union([
-      assistantModelMessageSchema,
-      toolModelMessageSchema,
-    ])),
-    finishReason: z.string().nullable(),
-    text: z.string(),
-  })),
+  steps: z.array(savedStepSchema).min(1),
 })
 
 export type SavedTurn = z.infer<typeof savedTurnSchema>
+
+export class TurnConflictError extends Error {}
 
 export class IncompleteTurnError extends Error {}
 

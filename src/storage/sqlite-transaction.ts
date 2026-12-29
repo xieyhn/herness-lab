@@ -4,14 +4,15 @@ type SyncResult<T> = T extends PromiseLike<unknown>
   ? never
   : T
 
-export function writeTransaction<T>(
+function transaction<T>(
   db: DatabaseSync,
-  write: () => SyncResult<T>,
+  begin: 'BEGIN' | 'BEGIN IMMEDIATE',
+  work: () => SyncResult<T>,
 ): T {
-  db.exec(`BEGIN IMMEDIATE`)
+  db.exec(begin)
 
   try {
-    const result = write()
+    const result = work()
 
     db.exec('COMMIT')
 
@@ -23,4 +24,18 @@ export function writeTransaction<T>(
 
     throw error
   }
+}
+
+export function writeTransaction<T>(
+  db: DatabaseSync,
+  write: () => SyncResult<T>,
+) {
+  return transaction<T>(db, 'BEGIN IMMEDIATE', write)
+}
+
+export function readTransaction<T>(
+  db: DatabaseSync,
+  read: () => SyncResult<T>,
+) {
+  return transaction<T>(db, 'BEGIN', read)
 }

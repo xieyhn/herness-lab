@@ -2,8 +2,34 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { SessionCatalog, SessionSelection } from '../agent/store.ts'
 import { randomUUID } from 'node:crypto'
 import z from 'zod'
-import { automaticTitle, selectionSchema } from '../agent/store.ts'
+import { automaticTitle, IncompleteTurnError, selectionSchema, TurnConflictError } from '../agent/store.ts'
 import { initializeSqliteSchema } from './sqlite-schema.ts'
+
+export function readReadySelection(db: DatabaseSync, sessionId: string) {
+  const row = db.prepare(`
+    SELECT s.model_key AS modelKey, s.preset_key AS presetKey, t.id, EXISTS (
+      SELECT 1
+      FROM steps p
+      JOIN tool_calls c ON c.step_id = p.id
+      WHERE p.turn_id = t.id AND c.status = 'started'
+    ) AS has_unconfirmed_tool
+    FROM sessions s
+    LEFT JOIN turns t ON t.session_id = s.id AND t.reason IS NULL
+    WHERE s.id = ?
+  `).get(sessionId)
+
+  if (!row)
+    throw new Error('会话不存在')
+
+  if (row.id !== null) {
+    const issue = row.has_unconfirmed_tool ? '工具结果未知' : '轮次尚未结束'
+    throw new IncompleteTurnError(
+      `第 ${row.id} 条记录需要核对，${issue}，已暂停该会话`,
+    )
+  }
+
+  return selectionSchema.parse(row)
+}
 
 export function createSqliteSessionDirectory(
   db: DatabaseSync,
@@ -18,12 +44,11 @@ export function createSqliteSessionDirectory(
     VALUES (?, ?, ?)
   `)
 
-  const find = db.prepare(`
-    SELECT
-      model_key AS modelKey,
-      preset_key AS presetKey
-    FROM sessions
-    WHERE id = ?
+  const findState = db.prepare(`
+    SELECT EXISTS (
+      SELECT 1 FROM turns WHERE session_id = sessions.id AND reason IS NULL
+    ) AS busy
+    FROM sessions WHERE id = ?
   `)
 
   const updateTitle = db.prepare(`
@@ -58,6 +83,9 @@ export function createSqliteSessionDirectory(
       model_key = :modelKey,
       preset_key = :presetKey
     WHERE id = :id
+      AND NOT EXISTS (
+        SELECT 1 FROM turns WHERE session_id = :id AND reason IS NULL
+      )
       AND (
         preset_key = :presetKey
         OR NOT EXISTS (
@@ -78,15 +106,6 @@ export function createSqliteSessionDirectory(
     return id
   }
 
-  async function getSelection(id: string) {
-    const row = find.get(id)
-
-    if (!row)
-      throw new Error('会话不存在')
-
-    return selectionSchema.parse(row)
-  }
-
   async function setSelection(
     id: string,
     selection: SessionSelection,
@@ -96,8 +115,13 @@ export function createSqliteSessionDirectory(
     if (updateSelection.run({ id, ...next }).changes === 1)
       return
 
-    if (!find.get(id))
+    const state = findState.get(id)
+
+    if (!state)
       throw new Error('会话不存在')
+
+    if (state.busy)
+      throw new TurnConflictError('会话有未结束轮次，暂时不能切换配置')
 
     throw new Error('会话已开始，不能更换预设')
   }
@@ -126,7 +150,6 @@ export function createSqliteSessionDirectory(
     create,
     list,
     rename,
-    getSelection,
     setSelection,
   }
 }

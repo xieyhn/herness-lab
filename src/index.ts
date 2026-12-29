@@ -1,10 +1,14 @@
+import { mkdirSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { IncompleteTurnError, TurnConflictError } from './agent/store.ts'
 import { models } from './models.ts'
 import { createProjectAgent } from './project-agent.ts'
 import { createSqliteSessionCatalog } from './storage/sqlite.ts'
 
 async function main() {
-  const db = new DatabaseSync(':memory:')
+  mkdirSync('.harness-lab', { recursive: true })
+
+  using db = new DatabaseSync('.harness-lab/agent.sqlite')
 
   const catalog = createSqliteSessionCatalog(db, {
     modelKey: 'deepseek/flash',
@@ -18,26 +22,46 @@ async function main() {
   })
 
   try {
-    const session = agent.createSession()
+    const id = process.argv[2]
 
-    agent.renameSession(session.id, '存储接口验证')
+    const session = id
+      ? await agent.openSession(id)
+      : await agent.createSession()
 
-    agent.closeSession(session.id)
+    console.log('会话 ID', session.id)
 
-    const reopened = agent.openSession(session.id)
+    if (!id) {
+      const turn = await session.run(
+        '请用 read_dependencies 查询 devDependencies 中 typescript 的版本声明。',
+      )
 
-    console.log('会话标题', agent.listSessions()[0]?.title)
-    console.log('同一会话', reopened.id === session.id)
-    console.log('新实例', reopened !== session)
-    console.log('历史轮数', reopened.getTurns().length)
+      console.log('结果', turn.reason, turn.text)
+    }
+
+    for (const turn of await session.getTurns()) {
+      console.log('历史', turn.id, turn.modelId, turn.reason, turn.text)
+
+      for (const step of turn.steps) {
+        const roles = step.outputMessages.map(message => message.role)
+
+        console.log(
+          '步骤',
+          step.stepNo,
+          roles,
+          step.usage?.totalTokens ?? '未上报',
+        )
+      }
+    }
   }
   finally {
     await agent.close()
-    db.close()
   }
 }
 
-main().catch(() => {
-  console.error('存储接口验证失败')
+main().catch((error: unknown) => {
+  console.error(error instanceof IncompleteTurnError || error instanceof TurnConflictError
+    ? error.message
+    : '会话读写失败')
+
   process.exitCode = 1
 })

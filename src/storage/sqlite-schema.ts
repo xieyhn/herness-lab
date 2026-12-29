@@ -101,7 +101,8 @@ export function initializeSqliteSchema(db: DatabaseSync) {
 
       input_json TEXT NOT NULL CHECK (json_valid(input_json)),
 
-      outcome TEXT CHECK (outcome IN ('returned', 'skipped')),
+      status TEXT NOT NULL
+        CHECK (status IN ('planned', 'started', 'returned', 'skipped')),
 
       output_json TEXT CHECK (json_valid(output_json)),
 
@@ -109,7 +110,7 @@ export function initializeSqliteSchema(db: DatabaseSync) {
 
       UNIQUE (step_id, position),
 
-      CHECK ((outcome IS NULL) = (output_json IS NULL))
+      CHECK ((status IN ('planned', 'started')) = (output_json IS NULL))
     ) STRICT;
   `)
 }

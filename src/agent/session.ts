@@ -2,7 +2,7 @@ import type { ModelMessage, UserModelMessage } from 'ai'
 import type { TurnInbox } from './inbox.ts'
 import type { RunResult, TurnInput } from './run.ts'
 import type { RunControl } from './step.ts'
-import type { SavedTurn, SessionStore } from './store.ts'
+import type { HistoryTurn, SessionSelection, SessionStore, TurnSnapshot } from './store.ts'
 import { createTurnInbox } from './inbox.ts'
 
 export type Turn<Result> = Result & {
@@ -17,8 +17,14 @@ interface QueuedTurn<Result> {
   done: PromiseWithResolvers<Turn<Result>>
 }
 
+interface PreparedRun<Result> {
+  snapshot: TurnSnapshot
+
+  run: (input: TurnInput, control: RunControl) => Promise<Result>
+}
+
 export function createAgentSession<Result extends RunResult>(
-  runTurn: (input: TurnInput, control: RunControl) => Promise<Result>,
+  prepareRun: (selection: SessionSelection) => PreparedRun<Result>,
   store: SessionStore,
   lifecycle: {
     ensureOpen: () => void
@@ -28,7 +34,7 @@ export function createAgentSession<Result extends RunResult>(
 ) {
   const queue: QueuedTurn<Result>[] = []
 
-  function buildHistory(turns: SavedTurn[]): ModelMessage[] {
+  function buildHistory(turns: HistoryTurn[]): ModelMessage[] {
     return turns.flatMap((turn) => {
       const output = turn.steps.flatMap((step) => {
         if (!step.outputMessages.length)
@@ -62,7 +68,7 @@ export function createAgentSession<Result extends RunResult>(
 
         inbox.activate(control.signal)
 
-        await store.checkReady()
+        const { selection, history, lastTurnId } = await store.loadTurnContext()
 
         lifecycle.ensureOpen()
 
@@ -71,10 +77,12 @@ export function createAgentSession<Result extends RunResult>(
           content: prompt,
         }
 
-        const messages = buildHistory(await store.getTurns())
+        const messages = buildHistory(history)
         messages.push(userMessage)
 
-        const { record, finish } = store.prepareTurn(userMessage)
+        const { snapshot, run: runTurn } = prepareRun(selection)
+
+        const { record, finish } = store.prepareTurn(userMessage, snapshot, lastTurnId)
         const result = await runTurn(
           { inputMessages: messages, inbox, record },
           control,
@@ -84,7 +92,11 @@ export function createAgentSession<Result extends RunResult>(
           userMessage,
           unusedSupplementCount: inbox.close(),
         }
-        await finish(turn)
+        await finish({
+          reason: turn.reason,
+          text: turn.text,
+          unusedSupplementCount: turn.unusedSupplementCount,
+        })
         done.resolve(turn)
       }
       catch (error) {
