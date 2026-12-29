@@ -15,6 +15,13 @@ type Progress
 
 export type RecordProgress = (event: Progress) => void
 
+const selectionSchema = z.object({
+  modelKey: z.string().min(1),
+  presetKey: z.string().min(1),
+})
+
+export type SessionSelection = z.infer<typeof selectionSchema>
+
 const savedTurn = z.looseObject({
   userMessage: userModelMessageSchema,
   unusedSupplementCount: z.int().nonnegative(),
@@ -131,7 +138,10 @@ function automaticTitle(prompt: unknown) {
     .trimEnd() || '新会话'
 }
 
-export function createSessionCatalog(db: DatabaseSync) {
+export function createSessionCatalog(
+  db: DatabaseSync,
+  defaultSelection: SessionSelection,
+) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS turns (
       id INTEGER PRIMARY KEY,
@@ -156,13 +166,23 @@ export function createSessionCatalog(db: DatabaseSync) {
       SELECT DISTINCT session_id FROM turns;
   `)
 
+  const columns = db.prepare(`PRAGMA table_info(sessions)`).all()
+
+  if (!columns.some(column => column.name === 'selection'))
+    db.exec('ALTER TABLE sessions ADD COLUMN selection TEXT')
+
+  const defaults = selectionSchema.parse(defaultSelection)
+
+  db.prepare('UPDATE sessions SET selection = ? WHERE selection IS NULL')
+    .run(JSON.stringify(defaults))
+
   const insert = db.prepare(`
-    INSERT INTO sessions(id)
-    VALUES (?)
+    INSERT INTO sessions(id, selection)
+    VALUES (?, ?)
   `)
 
   const find = db.prepare(`
-    SELECT id
+    SELECT selection
     FROM sessions
     WHERE id = ?
   `)
@@ -186,12 +206,45 @@ export function createSessionCatalog(db: DatabaseSync) {
     ORDER BY s.rowid DESC
   `)
 
-  function create() {
+  const updateSelection = db.prepare(`
+    UPDATE sessions
+    SET selection = ?
+    WHERE id = ?
+  `)
+
+  const started = db.prepare(`
+    SELECT 1
+    FROM turns
+    WHERE session_id = ?
+    LIMIT 1
+  `)
+
+  function create(selection: SessionSelection) {
     const id = randomUUID()
 
-    insert.run(id)
+    insert.run(id, JSON.stringify(selectionSchema.parse(selection)))
 
     return id
+  }
+
+  function getSelection(id: string) {
+    const row = find.get(id)
+
+    if (!row)
+      throw new Error('会话不存在')
+
+    const data = z.string().parse(row.selection)
+
+    return selectionSchema.parse(JSON.parse(data))
+  }
+
+  function setSelection(id: string, selection: SessionSelection) {
+    const current = getSelection(id)
+
+    if (current.presetKey !== selection.presetKey && started.get(id))
+      throw new Error(`会话已开始，不能更换预设`)
+
+    updateSelection.run(JSON.stringify(selectionSchema.parse(selection)), id)
   }
 
   function list() {
@@ -224,7 +277,15 @@ export function createSessionCatalog(db: DatabaseSync) {
     return store
   }
 
-  return { create, list, rename, open }
+  return {
+    defaults,
+    create,
+    list,
+    rename,
+    open,
+    getSelection,
+    setSelection,
+  }
 }
 
 export type SessionCatalog = ReturnType<typeof createSessionCatalog>

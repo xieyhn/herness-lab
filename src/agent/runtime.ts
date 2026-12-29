@@ -1,11 +1,12 @@
 import type { RunResult, TurnInput } from './run.ts'
 import type { RunControl } from './step.ts'
-import type { SessionCatalog } from './store.ts'
+import type { SessionCatalog, SessionSelection } from './store.ts'
 import { createAgentSession } from './session.ts'
 
-export function createAgentRuntime<Result extends RunResult>(
+export function createAgentRuntime<Config, Result extends RunResult>(
   catalog: SessionCatalog,
-  execute: (input: TurnInput, control: RunControl) => Promise<Result>,
+  resolveSelection: (selection: SessionSelection) => Config,
+  execute: (config: Config, input: TurnInput, control: RunControl) => Promise<Result>,
 ) {
   type Session = ReturnType<typeof createAgentSession<Result>>
 
@@ -18,14 +19,16 @@ export function createAgentRuntime<Result extends RunResult>(
       throw new Error(`Agent 已关闭`)
   }
 
-  function runTurn(input: TurnInput, options: Partial<RunControl>) {
+  function runTurn(id: string, input: TurnInput, options: Partial<RunControl>) {
     ensureRuntimeOpen()
 
     const signal = options.signal
       ? AbortSignal.any([lifetime.signal, options.signal])
       : lifetime.signal
 
-    return execute(input, { ...options, signal })
+    const config = resolveSelection(catalog.getSelection(id))
+
+    return execute(config, input, { ...options, signal })
   }
 
   async function track(task: Promise<void>) {
@@ -48,8 +51,9 @@ export function createAgentRuntime<Result extends RunResult>(
       return active
 
     const store = catalog.open(id)
+    const run = (input: TurnInput, options: Partial<RunControl>) => runTurn(id, input, options)
 
-    const session = createAgentSession(runTurn, store, {
+    const session = createAgentSession(run, store, {
       ensureOpen: () => {
         ensureRuntimeOpen()
 
@@ -65,10 +69,21 @@ export function createAgentRuntime<Result extends RunResult>(
     return session
   }
 
-  function createSession() {
+  function createSession(selection = catalog.defaults) {
     ensureRuntimeOpen()
 
-    return openSession(catalog.create())
+    resolveSelection(selection)
+
+    return openSession(catalog.create(selection))
+  }
+
+  function configureSession(id: string, selection: SessionSelection) {
+    if (openSession(id).isBusy())
+      throw new Error(`会话仍有任务，暂时不能切换配置`)
+
+    resolveSelection(selection)
+
+    catalog.setSelection(id, selection)
   }
 
   function listSessions() {
@@ -100,6 +115,7 @@ export function createAgentRuntime<Result extends RunResult>(
 
   return {
     createSession,
+    configureSession,
     openSession,
     listSessions,
     renameSession,

@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { deepSeek } from '@ai-sdk/deepseek'
 import { createSessionCatalog } from './agent/store.ts'
+import { models } from './models.ts'
 import { createProjectAgent } from './project-agent.ts'
 
 async function main() {
@@ -9,45 +9,62 @@ async function main() {
 
   const db = new DatabaseSync('.harness-lab/sessions.sqlite')
 
+  const catalog = createSessionCatalog(db, {
+    modelKey: 'deepseek/flash',
+    presetKey: 'project-v1',
+  })
+
   const agent = createProjectAgent({
-    catalog: createSessionCatalog(db),
-    model: deepSeek('deepseek-flash'),
+    catalog,
+    models,
     cwd: process.cwd(),
   })
 
   try {
-    const session = agent.createSession()
-    const { id } = session
+    const session = agent.createSession({
+      modelKey: 'deepseek/flash',
+      presetKey: 'deps-v1',
+    })
 
-    const title = () => agent.listSessions()
-      .find(item => item.id === id)
-      ?.title
-
-    console.log('新建', title())
-
-    const task = session.run('查询项目的 typescript 版本声明')
-
-    console.log('运行中复用', agent.openSession(id) === session)
-
-    const turn = await task
-
-    console.log('自动标题', title(), turn.reason)
-
-    if (turn.reason !== 'stop')
-      process.exitCode = 1
-
-    agent.renameSession(id, '项目依赖核对')
-
-    agent.closeSession(id)
-
-    const reopened = agent.openSession(id)
+    const first = await session.run(
+      '查询 devDependencies 中 typescript 的版本声明',
+    )
 
     console.log(
-      '重新打开',
-      reopened !== session,
-      title(),
-      reopened.getTurns().length,
+      first.modelId,
+      first.presetKey,
+      first.toolNames,
+      first.reason,
     )
+
+    if (first.reason !== 'stop') {
+      process.exitCode = 1
+      return
+    }
+
+    agent.configureSession(session.id, {
+      modelKey: 'deepseek/v4-pro',
+      presetKey: 'deps-v1',
+    })
+
+    agent.closeSession(session.id)
+
+    const restored = agent.openSession(session.id)
+
+    const second = await restored.run(
+      '只根据之前的工具结果回答版本号，不重新查询。',
+    )
+
+    console.log(
+      second.modelId,
+      second.presetKey,
+      second.toolNames,
+      second.reason,
+      second.text,
+    )
+
+    if (second.reason !== 'stop')
+      process.exitCode = 1
   }
   finally {
     await agent.close()
@@ -56,6 +73,6 @@ async function main() {
 }
 
 main().catch(() => {
-  console.error('会话管理失败')
+  console.error('会话配置验证失败')
   process.exitCode = 1
 })
