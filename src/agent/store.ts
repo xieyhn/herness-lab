@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { RunResult } from './run.ts'
 import type { Turn } from './session.ts'
 import type { StepRecord } from './step.ts'
+import { randomUUID } from 'node:crypto'
 import { assistantModelMessageSchema, toolModelMessageSchema, userModelMessageSchema } from 'ai'
 import z from 'zod'
 
@@ -33,22 +34,7 @@ const savedTurn = z.looseObject({
 
 export class IncompleteTurnError extends Error {}
 
-export function createSessionStore(db: DatabaseSync, sessionId: string) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS turns (
-      id INTEGER PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      phase TEXT NOT NULL,
-      data TEXT NOT NULL CHECK (json_valid(data))
-    ) STRICT;
-
-    CREATE INDEX IF NOT EXISTS turn_order
-      ON turns(session_id, id);
-
-    CREATE UNIQUE INDEX IF NOT EXISTS active_turn
-      ON turns(session_id)
-      WHERE phase <> 'closed';
-  `)
+function createSessionStore(db: DatabaseSync, sessionId: string) {
   const pending = db.prepare(`
     SELECT id, phase
     FROM turns
@@ -124,7 +110,121 @@ export function createSessionStore(db: DatabaseSync, sessionId: string) {
     return { record, finish }
   }
 
-  return { checkReady, getTurns, prepareTurn }
+  return {
+    id: sessionId,
+    checkReady,
+    getTurns,
+    prepareTurn,
+  }
 }
 
 export type SessionStore = ReturnType<typeof createSessionStore>
+
+function automaticTitle(prompt: unknown) {
+  const text = typeof prompt === 'string'
+    ? prompt.trim().replace(/\s+/gu, ' ')
+    : ''
+
+  return Array.from(text)
+    .slice(0, 32)
+    .join('')
+    .trimEnd() || '新会话'
+}
+
+export function createSessionCatalog(db: DatabaseSync) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS turns (
+      id INTEGER PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      phase TEXT NOT NULL,
+      data TEXT NOT NULL CHECK (json_valid(data))
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS turn_order
+      ON turns(session_id, id);
+
+    CREATE UNIQUE INDEX IF NOT EXISTS active_turn
+      ON turns(session_id)
+      WHERE phase <> 'closed';
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      manual_title TEXT
+    ) STRICT;
+
+    INSERT OR IGNORE INTO sessions(id)
+      SELECT DISTINCT session_id FROM turns;
+  `)
+
+  const insert = db.prepare(`
+    INSERT INTO sessions(id)
+    VALUES (?)
+  `)
+
+  const find = db.prepare(`
+    SELECT id
+    FROM sessions
+    WHERE id = ?
+  `)
+
+  const updateTitle = db.prepare(`
+    UPDATE sessions
+    SET manual_title = ?
+    WHERE id = ?
+  `)
+
+  const summaries = db.prepare(`
+    SELECT s.id, s.manual_title, (
+      SELECT json_extract(t.data, '$.userMessage.content')
+      FROM turns t
+      WHERE t.session_id = s.id
+        AND s.manual_title IS NULL
+      ORDER BY t.id
+      LIMIT 1
+    ) AS first_prompt
+    FROM sessions s
+    ORDER BY s.rowid DESC
+  `)
+
+  function create() {
+    const id = randomUUID()
+
+    insert.run(id)
+
+    return id
+  }
+
+  function list() {
+    return summaries.all().map(row => ({
+      id: z.string().parse(row.id),
+      title: typeof row.manual_title === 'string'
+        ? row.manual_title
+        : automaticTitle(row.first_prompt),
+    }))
+  }
+
+  function rename(id: string, title: string) {
+    const name = title.trim()
+
+    if (!name)
+      throw new Error('会话标题不能为空')
+
+    if (updateTitle.run(name, id).changes !== 1)
+      throw new Error('会话不存在')
+  }
+
+  function open(id: string) {
+    if (!find.get(id))
+      throw new Error('会话不存在')
+
+    const store = createSessionStore(db, id)
+
+    store.checkReady()
+
+    return store
+  }
+
+  return { create, list, rename, open }
+}
+
+export type SessionCatalog = ReturnType<typeof createSessionCatalog>

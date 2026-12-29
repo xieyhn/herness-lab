@@ -103,5 +103,17 @@ export function createAgentSession<Result extends RunResult>(
     return start(prompt, options).result
   }
 
-  return { start, run, getTurns: store.getTurns }
+  function getTurns() {
+    lifecycle.ensureOpen()
+
+    return store.getTurns()
+  }
+
+  return {
+    id: store.id,
+    start,
+    run,
+    getTurns,
+    isBusy: () => queue.length > 0,
+  }
 }

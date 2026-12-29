@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { deepSeek } from '@ai-sdk/deepseek'
-import { createSessionStore, IncompleteTurnError } from './agent/store.ts'
+import { createSessionCatalog } from './agent/store.ts'
 import { createProjectAgent } from './project-agent.ts'
 
 async function main() {
@@ -10,33 +10,44 @@ async function main() {
   const db = new DatabaseSync('.harness-lab/sessions.sqlite')
 
   const agent = createProjectAgent({
+    catalog: createSessionCatalog(db),
     model: deepSeek('deepseek-flash'),
     cwd: process.cwd(),
   })
 
   try {
-    const session = agent.createSession(
-      createSessionStore(db, 'lab-17'),
-    )
+    const session = agent.createSession()
+    const { id } = session
 
-    const count = session.getTurns().length
+    const title = () => agent.listSessions()
+      .find(item => item.id === id)
+      ?.title
 
-    console.log('恢复的轮数', count)
+    console.log('新建', title())
 
-    const prompt = count === 0
-      ? '查询 devDependencies 中 typescript 的版本声明，查到后只回复“已记录”。'
-      : '只根据之前的工具结果回答 TypeScript 的版本，不要重新查询。'
+    const task = session.run('查询项目的 typescript 版本声明')
 
-    const turn = await session.run(prompt)
+    console.log('运行中复用', agent.openSession(id) === session)
 
-    console.log(
-      turn.reason,
-      turn.steps.map(step => step.finishReason),
-      turn.text,
-    )
+    const turn = await task
+
+    console.log('自动标题', title(), turn.reason)
 
     if (turn.reason !== 'stop')
       process.exitCode = 1
+
+    agent.renameSession(id, '项目依赖核对')
+
+    agent.closeSession(id)
+
+    const reopened = agent.openSession(id)
+
+    console.log(
+      '重新打开',
+      reopened !== session,
+      title(),
+      reopened.getTurns().length,
+    )
   }
   finally {
     await agent.close()
@@ -44,11 +55,7 @@ async function main() {
   }
 }
 
-main().catch((error: unknown) => {
-  const message = error instanceof IncompleteTurnError
-    ? error.message
-    : '会话运行失败'
-
-  console.error(message)
+main().catch(() => {
+  console.error('会话管理失败')
   process.exitCode = 1
 })
