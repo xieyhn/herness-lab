@@ -2,10 +2,12 @@ import type { ModelMessage, UserModelMessage } from 'ai'
 import type { TurnInbox } from './inbox.ts'
 import type { RunResult, TurnInput } from './run.ts'
 import type { RunControl } from './step.ts'
+import type { SessionStore } from './store.ts'
 import { createTurnInbox } from './inbox.ts'
 
-type Turn<Result> = Result & {
+export type Turn<Result> = Result & {
   userMessage: UserModelMessage
+  unusedSupplementCount: number
 }
 
 interface QueuedTurn<Result> {
@@ -17,12 +19,16 @@ interface QueuedTurn<Result> {
 
 export function createAgentSession<Result extends RunResult>(
   runTurn: (input: TurnInput, options: Partial<RunControl>) => Promise<Result>,
+  store: SessionStore,
+  lifecycle: {
+    ensureOpen: () => void
+    track: (task: Promise<void>) => Promise<void>
+  },
 ) {
-  const turns: Turn<Result>[] = []
   const queue: QueuedTurn<Result>[] = []
 
   function buildHistory(): ModelMessage[] {
-    return turns.flatMap((turn) => {
+    return store.getTurns().flatMap((turn) => {
       const output = turn.steps.flatMap((step) => {
         if (!step.outputMessages.length)
           return []
@@ -49,6 +55,9 @@ export function createAgentSession<Result extends RunResult>(
       const { prompt, options, inbox, done } = current
 
       try {
+        lifecycle.ensureOpen()
+        store.checkReady()
+
         const userMessage: UserModelMessage = {
           role: 'user',
           content: prompt,
@@ -57,11 +66,14 @@ export function createAgentSession<Result extends RunResult>(
         const messages = buildHistory()
         messages.push(userMessage)
 
-        const result = await runTurn({ inputMessages: messages, inbox }, options)
-        const turn = { ...result, userMessage }
-
-        if (turn.steps.length > 0)
-          turns.push(structuredClone(turn))
+        const { record, finish } = store.prepareTurn(userMessage)
+        const result = await runTurn({ inputMessages: messages, inbox, record }, options)
+        const turn = {
+          ...result,
+          userMessage,
+          unusedSupplementCount: inbox.pendingCount(),
+        }
+        finish(turn)
 
         done.resolve(turn)
       }
@@ -82,7 +94,7 @@ export function createAgentSession<Result extends RunResult>(
     queue.push({ prompt, options, inbox, done })
 
     if (queue.length === 1)
-      void drain()
+      void lifecycle.track(drain())
 
     return { result: done.promise, steer: inbox.steer }
   }
@@ -91,9 +103,5 @@ export function createAgentSession<Result extends RunResult>(
     return start(prompt, options).result
   }
 
-  function getTurns() {
-    return structuredClone(turns)
-  }
-
-  return { start, run, getTurns }
+  return { start, run, getTurns: store.getTurns }
 }

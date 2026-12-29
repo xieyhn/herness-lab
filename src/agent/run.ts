@@ -1,6 +1,7 @@
 import type { FinishReason, ModelMessage, ToolSet, UserModelMessage } from 'ai'
 import type { TurnInbox } from './inbox.ts'
 import type { RunControl, StepActions, StepRecord } from './step.ts'
+import type { RecordProgress } from './store.ts'
 import { runStep } from './step.ts'
 
 type RunStopReason = Exclude<FinishReason, 'tool-calls'> | 'aborted' | 'request-failed' | 'step-limit'
@@ -8,6 +9,7 @@ type RunStopReason = Exclude<FinishReason, 'tool-calls'> | 'aborted' | 'request-
 export interface TurnInput {
   inputMessages: ModelMessage[]
   inbox: TurnInbox
+  record: RecordProgress
 }
 
 type RecordedStep = StepRecord & {
@@ -19,7 +21,7 @@ interface RunOptions<Tools extends ToolSet> extends StepActions<Tools>, RunContr
 }
 
 export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>) {
-  const { inputMessages, inbox, maxSteps } = options
+  const { inputMessages, inbox, maxSteps, record } = options
 
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1)
     throw new RangeError(`maxSteps 必须是正整数`)
@@ -35,10 +37,17 @@ export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>
     if (options.signal.aborted)
       return finish('aborted')
 
-    const supplements = inbox.beginStep(steps.length + 1, options.signal)
+    const supplements = inbox.beginStep(
+      steps.length + 1,
+      options.signal,
+      record,
+    )
+
     messages.push(...supplements)
 
-    const step = await runStep(messages, options)
+    const step = await runStep(messages, options, record)
+
+    record({ type: 'step-end', step })
 
     steps.push({ ...step, supplements })
     messages.push(...step.outputMessages)
@@ -49,7 +58,7 @@ export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>
     if (options.signal.aborted)
       return finish('aborted', step.text)
 
-    if (step.finishReason === 'stop' && inbox.hasPending())
+    if (step.finishReason === 'stop' && inbox.pendingCount() > 0)
       continue
 
     if (step.finishReason !== 'tool-calls')

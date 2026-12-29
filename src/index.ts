@@ -1,50 +1,54 @@
+import { mkdirSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { deepSeek } from '@ai-sdk/deepseek'
+import { createSessionStore, IncompleteTurnError } from './agent/store.ts'
 import { createProjectAgent } from './project-agent.ts'
 
 async function main() {
-  const limited = process.argv.includes('--limit')
+  mkdirSync('.harness-lab', { recursive: true })
+
+  const db = new DatabaseSync('.harness-lab/sessions.sqlite')
 
   const agent = createProjectAgent({
     model: deepSeek('deepseek-flash'),
     cwd: process.cwd(),
-    maxSteps: limited ? 1 : 3,
   })
 
   try {
-    const session = agent.createSession()
+    const session = agent.createSession(
+      createSessionStore(db, 'lab-17'),
+    )
 
-    const first = session.start('查询 devDependencies 中 typescript 的版本声明。')
+    const count = session.getTurns().length
 
-    const extra = first.steer('也请查询 typecheck 脚本是否存在，一起回答。')
+    console.log('恢复的轮数', count)
 
-    const next = limited
-      ? undefined
-      : session.run('用一句话总结上一轮的查询结果。')
+    const prompt = count === 0
+      ? '查询 devDependencies 中 typescript 的版本声明，查到后只回复“已记录”。'
+      : '只根据之前的工具结果回答 TypeScript 的版本，不要重新查询。'
 
-    const [turn, delivery, summary] = await Promise.all([
-      first.result,
-      extra,
-      next,
-    ])
+    const turn = await session.run(prompt)
 
-    console.log('补充消息', delivery)
-    console.log('第一轮', turn.reason, turn.text)
+    console.log(
+      turn.reason,
+      turn.steps.map(step => step.finishReason),
+      turn.text,
+    )
 
-    if (summary)
-      console.log('第二轮', summary.reason, summary.text)
-
-    console.log('总轮数', session.getTurns().length)
-    console.log('迟到的补充', await first.steer('只列出版本号。'))
-
-    if (turn.reason !== (limited ? 'step-limit' : 'stop') || (summary && summary.reason !== 'stop'))
+    if (turn.reason !== 'stop')
       process.exitCode = 1
   }
   finally {
     await agent.close()
+    db.close()
   }
 }
 
-main().catch(() => {
-  console.error('Agent 运行异常')
+main().catch((error: unknown) => {
+  const message = error instanceof IncompleteTurnError
+    ? error.message
+    : '会话运行失败'
+
+  console.error(message)
   process.exitCode = 1
 })

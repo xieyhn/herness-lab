@@ -1,4 +1,5 @@
 import type { UserModelMessage } from 'ai'
+import type { RecordProgress } from './store.ts'
 
 type Delivery = { status: 'included', step: number } | { status: 'not-active' | 'unused' }
 
@@ -25,15 +26,17 @@ export function createTurnInbox() {
     return promise
   }
 
-  function beginStep(step: number, signal: AbortSignal) {
+  function beginStep(step: number, signal: AbortSignal, record: RecordProgress) {
     activeSignal = signal
 
-    const batch = pending.splice(0)
+    const supplements = pending.map(item => item.message)
 
-    for (const item of batch)
+    record({ type: 'step-start', supplements })
+
+    for (const item of pending.splice(0))
       item.resolve({ status: 'included', step })
 
-    return batch.map(item => item.message)
+    return supplements
   }
 
   function close() {
@@ -47,7 +50,7 @@ export function createTurnInbox() {
     steer,
     beginStep,
     close,
-    hasPending: () => pending.length > 0,
+    pendingCount: () => pending.length,
   }
 }
 

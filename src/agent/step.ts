@@ -1,4 +1,5 @@
 import type { FinishReason, LanguageModelUsage, ModelMessage, StaticToolCall, streamText, ToolResultPart, ToolSet } from 'ai'
+import type { RecordProgress } from './store.ts'
 import { AISDKError, APICallError } from 'ai'
 
 export interface RunControl {
@@ -30,6 +31,7 @@ export type StepRecord = {
 export async function runStep<Tools extends ToolSet>(
   messages: ModelMessage[],
   { generate, executeTool, signal, onText }: StepActions<Tools> & RunControl,
+  record: RecordProgress,
 ): Promise<StepRecord> {
   const inputCount = messages.length
   let text = ''
@@ -51,6 +53,27 @@ export async function runStep<Tools extends ToolSet>(
         ? error.statusCode
         : undefined,
     }
+  }
+
+  async function runTool(call: StaticToolCall<Tools>) {
+    const { toolCallId, toolName, input } = call
+
+    record({
+      type: 'tool-start',
+      toolCallId,
+      toolName,
+      input,
+    })
+
+    const output = await executeTool(call)
+
+    record({
+      type: 'tool-end',
+      toolCallId,
+      output,
+    })
+
+    return output
   }
 
   let result
@@ -94,7 +117,7 @@ export async function runStep<Tools extends ToolSet>(
     for (const call of result.staticToolCalls) {
       const output: ToolResultPart['output'] = signal.aborted
         ? { type: 'error-text', value: '用户已停止，本次调用未执行' }
-        : await executeTool(call)
+        : await runTool(call)
 
       results.push({
         type: 'tool-result',
