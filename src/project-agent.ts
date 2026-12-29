@@ -36,11 +36,11 @@ export function createProjectAgent({ model, cwd, maxSteps = 3 }: ProjectAgentOpt
     executeTool: call => executePackageTool(cwd, call),
   }
 
-  return createAgentRuntime(async (inputMessages, control) => {
+  return createAgentRuntime(async (input, control) => {
     const result = await runAgent({
       ...control,
       ...actions,
-      inputMessages,
+      ...input,
       maxSteps,
     })
 

@@ -1,20 +1,37 @@
 import type { ModelMessage, UserModelMessage } from 'ai'
-import type { RunResult } from './run.ts'
+import type { TurnInbox } from './inbox.ts'
+import type { RunResult, TurnInput } from './run.ts'
 import type { RunControl } from './step.ts'
+import { createTurnInbox } from './inbox.ts'
 
 type Turn<Result> = Result & {
   userMessage: UserModelMessage
 }
 
+interface QueuedTurn<Result> {
+  prompt: string
+  options: Partial<RunControl>
+  inbox: TurnInbox
+  done: PromiseWithResolvers<Turn<Result>>
+}
+
 export function createAgentSession<Result extends RunResult>(
-  runTurn: (messages: ModelMessage[], options: Partial<RunControl>) => Promise<Result>,
+  runTurn: (input: TurnInput, options: Partial<RunControl>) => Promise<Result>,
 ) {
   const turns: Turn<Result>[] = []
-  let running = false
+  const queue: QueuedTurn<Result>[] = []
 
   function buildHistory(): ModelMessage[] {
     return turns.flatMap((turn) => {
-      const output = turn.steps.flatMap(step => step.outputMessages)
+      const output = turn.steps.flatMap((step) => {
+        if (!step.outputMessages.length)
+          return []
+
+        return [
+          ...step.supplements,
+          ...step.outputMessages,
+        ]
+      })
 
       return output.length
         ? [turn.userMessage, ...output]
@@ -22,37 +39,61 @@ export function createAgentSession<Result extends RunResult>(
     })
   }
 
-  async function run(prompt: string, options: Partial<RunControl> = {}) {
-    if (running)
-      throw new Error(`当前会话正在执行上一轮任务`)
+  async function drain() {
+    while (true) {
+      const current = queue[0]
 
-    running = true
+      if (!current)
+        return
 
-    try {
-      const userMessage: UserModelMessage = {
-        role: 'user',
-        content: prompt,
+      const { prompt, options, inbox, done } = current
+
+      try {
+        const userMessage: UserModelMessage = {
+          role: 'user',
+          content: prompt,
+        }
+
+        const messages = buildHistory()
+        messages.push(userMessage)
+
+        const result = await runTurn({ inputMessages: messages, inbox }, options)
+        const turn = { ...result, userMessage }
+
+        if (turn.steps.length > 0)
+          turns.push(structuredClone(turn))
+
+        done.resolve(turn)
       }
-
-      const messages = buildHistory()
-      messages.push(userMessage)
-
-      const result = await runTurn(messages, options)
-      const turn = { ...result, userMessage }
-
-      if (turn.steps.length > 0)
-        turns.push(structuredClone(turn))
-
-      return turn
+      catch (error) {
+        done.reject(error)
+      }
+      finally {
+        inbox.close()
+        queue.shift()
+      }
     }
-    finally {
-      running = false
-    }
+  }
+
+  function start(prompt: string, options: Partial<RunControl> = {}) {
+    const inbox = createTurnInbox()
+    const done = Promise.withResolvers<Turn<Result>>()
+
+    queue.push({ prompt, options, inbox, done })
+
+    if (queue.length === 1)
+      void drain()
+
+    return { result: done.promise, steer: inbox.steer }
+  }
+
+  function run(prompt: string, options: Partial<RunControl> = {}) {
+    return start(prompt, options).result
   }
 
   function getTurns() {
     return structuredClone(turns)
   }
 
-  return { run, getTurns }
+  return { start, run, getTurns }
 }

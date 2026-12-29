@@ -2,49 +2,41 @@ import { deepSeek } from '@ai-sdk/deepseek'
 import { createProjectAgent } from './project-agent.ts'
 
 async function main() {
+  const limited = process.argv.includes('--limit')
+
   const agent = createProjectAgent({
     model: deepSeek('deepseek-flash'),
     cwd: process.cwd(),
+    maxSteps: limited ? 1 : 3,
   })
 
   try {
-    const sessionA = agent.createSession()
-    const sessionB = agent.createSession()
+    const session = agent.createSession()
 
-    const first = await sessionA.run(
-      '工单编号为 LAB-17。请查询 devDependencies 中 typescript 的版本声明，查到后只回复“已记录”，不要复述版本。',
-    )
+    const first = session.start('查询 devDependencies 中 typescript 的版本声明。')
 
-    console.log('A 首轮', first.reason, first.steps.map(step => step.finishReason), first.text)
+    const extra = first.steer('也请查询 typecheck 脚本是否存在，一起回答。')
 
-    if (first.reason !== 'stop') {
-      process.exitCode = 1
-      return
-    }
+    const next = limited
+      ? undefined
+      : session.run('用一句话总结上一轮的查询结果。')
 
-    const question = '上一轮的工单编号和查到的版本是什么？只根据历史回答，不要重新查询。没有记录就说“没有记录”。'
-
-    const [a, b] = await Promise.all([
-      sessionA.run(question),
-      sessionB.run(question),
+    const [turn, delivery, summary] = await Promise.all([
+      first.result,
+      extra,
+      next,
     ])
 
-    console.table({
-      A: {
-        turns: sessionA.getTurns().length,
-        input: a.steps[0]?.inputCount,
-        steps: a.steps.length,
-        answer: a.text,
-      },
-      B: {
-        turns: sessionB.getTurns().length,
-        input: b.steps[0]?.inputCount,
-        steps: b.steps.length,
-        answer: b.text,
-      },
-    })
+    console.log('补充消息', delivery)
+    console.log('第一轮', turn.reason, turn.text)
 
-    if (a.reason !== 'stop' || b.reason !== 'stop')
+    if (summary)
+      console.log('第二轮', summary.reason, summary.text)
+
+    console.log('总轮数', session.getTurns().length)
+    console.log('迟到的补充', await first.steer('只列出版本号。'))
+
+    if (turn.reason !== (limited ? 'step-limit' : 'stop') || (summary && summary.reason !== 'stop'))
       process.exitCode = 1
   }
   finally {

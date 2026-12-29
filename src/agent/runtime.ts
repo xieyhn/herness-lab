@@ -1,10 +1,9 @@
-import type { ModelMessage } from 'ai'
-import type { RunResult } from './run.ts'
+import type { RunResult, TurnInput } from './run.ts'
 import type { RunControl } from './step.ts'
 import { createAgentSession } from './session.ts'
 
 export function createAgentRuntime<Result extends RunResult>(
-  execute: (messages: ModelMessage[], control: RunControl) => Promise<Result>,
+  execute: (input: TurnInput, control: RunControl) => Promise<Result>,
 ) {
   const lifetime = new AbortController()
   const activeRuns = new Set<Promise<Result>>()
@@ -14,14 +13,14 @@ export function createAgentRuntime<Result extends RunResult>(
       throw new Error(`Agent 已关闭`)
   }
 
-  async function runTurn(messages: ModelMessage[], options: Partial<RunControl>) {
+  async function runTurn(input: TurnInput, options: Partial<RunControl>) {
     ensureOpen()
 
     const signal = options.signal
       ? AbortSignal.any([lifetime.signal, options.signal])
       : lifetime.signal
 
-    const task = execute(messages, { ...options, signal })
+    const task = execute(input, { ...options, signal })
     activeRuns.add(task)
 
     try {

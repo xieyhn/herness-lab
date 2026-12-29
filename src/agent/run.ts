@@ -1,22 +1,31 @@
-import type { FinishReason, ModelMessage, ToolSet } from 'ai'
+import type { FinishReason, ModelMessage, ToolSet, UserModelMessage } from 'ai'
+import type { TurnInbox } from './inbox.ts'
 import type { RunControl, StepActions, StepRecord } from './step.ts'
 import { runStep } from './step.ts'
 
 type RunStopReason = Exclude<FinishReason, 'tool-calls'> | 'aborted' | 'request-failed' | 'step-limit'
 
-interface RunOptions<Tools extends ToolSet> extends StepActions<Tools>, RunControl {
+export interface TurnInput {
   inputMessages: ModelMessage[]
+  inbox: TurnInbox
+}
+
+type RecordedStep = StepRecord & {
+  supplements: UserModelMessage[]
+}
+
+interface RunOptions<Tools extends ToolSet> extends StepActions<Tools>, RunControl, TurnInput {
   maxSteps: number
 }
 
 export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>) {
-  const { inputMessages, maxSteps } = options
+  const { inputMessages, inbox, maxSteps } = options
 
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1)
     throw new RangeError(`maxSteps 必须是正整数`)
 
   const messages: ModelMessage[] = [...inputMessages]
-  const steps: StepRecord[] = []
+  const steps: RecordedStep[] = []
 
   function finish(reason: RunStopReason, text = '') {
     return { reason, text, steps }
@@ -26,9 +35,12 @@ export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>
     if (options.signal.aborted)
       return finish('aborted')
 
+    const supplements = inbox.beginStep(steps.length + 1, options.signal)
+    messages.push(...supplements)
+
     const step = await runStep(messages, options)
 
-    steps.push(step)
+    steps.push({ ...step, supplements })
     messages.push(...step.outputMessages)
 
     if (step.finishReason === null)
@@ -36,6 +48,9 @@ export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>
 
     if (options.signal.aborted)
       return finish('aborted', step.text)
+
+    if (step.finishReason === 'stop' && inbox.hasPending())
+      continue
 
     if (step.finishReason !== 'tool-calls')
       return finish(step.finishReason, step.text)
