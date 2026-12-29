@@ -11,10 +11,28 @@ export interface StepStart {
   supplements: UserModelMessage[]
 }
 
+interface ToolInvocation {
+  toolCallId: string
+  toolName: string
+  input: unknown
+  position: number
+}
+
+type ToolOutput = ToolResultPart['output']
+
+export type ToolProgress
+  = | (ToolInvocation & { type: 'tool-start' })
+    | (ToolInvocation & { type: 'tool-skipped', output: ToolOutput })
+    | {
+      type: 'tool-end'
+      toolCallId: string
+      outcome: 'returned' | 'skipped'
+      output: ToolOutput
+    }
+
 export type Progress
   = | StepStart
-    | { type: 'tool-start', toolCallId: string, toolName: string, input: unknown }
-    | { type: 'tool-end', toolCallId: string, output: ToolResultPart['output'] }
+    | ToolProgress
     | { type: 'step-end', step: StepRecord }
 
 export type RecordProgress = (event: Progress) => Promise<void>

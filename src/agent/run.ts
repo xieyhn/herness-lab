@@ -44,9 +44,17 @@ export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>
 
     messages.push(...supplements)
 
-    const step = await runStep(messages, options, record)
+    const { localResults, ...modelStep } = await runStep(messages, options, record)
 
-    await record({ type: 'step-end', step })
+    await record({ type: 'step-end', step: modelStep })
+
+    const outputMessages = [...modelStep.outputMessages]
+
+    if (localResults?.length) {
+      outputMessages.push({ role: 'tool', content: localResults })
+    }
+
+    const step = { ...modelStep, outputMessages }
 
     steps.push({ ...step, supplements })
     messages.push(...step.outputMessages)

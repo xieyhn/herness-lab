@@ -28,11 +28,15 @@ export type StepRecord = {
   }
 )
 
+type StepExecution = StepRecord & {
+  localResults?: ToolResultPart[]
+}
+
 export async function runStep<Tools extends ToolSet>(
   messages: ModelMessage[],
   { generate, executeTool, signal, onText }: StepActions<Tools> & RunControl,
   record: RecordProgress,
-): Promise<StepRecord> {
+): Promise<StepExecution> {
   const inputCount = messages.length
   let text = ''
 
@@ -62,26 +66,36 @@ export async function runStep<Tools extends ToolSet>(
     }
   }
 
-  async function runTool(call: StaticToolCall<Tools>) {
-    if (signal.aborted)
-      return skippedToolOutput()
-
+  async function runTool(call: StaticToolCall<Tools>, position: number) {
     const { toolCallId, toolName, input } = call
 
-    await record({
-      type: 'tool-start',
+    const invocation = {
       toolCallId,
       toolName,
       input,
-    })
+      position,
+    }
 
-    const output = signal.aborted
+    if (signal.aborted) {
+      const output = skippedToolOutput()
+
+      await record({ type: 'tool-skipped', ...invocation, output })
+
+      return output
+    }
+
+    await record({ type: 'tool-start', ...invocation })
+
+    const skipped = signal.aborted
+
+    const output = skipped
       ? skippedToolOutput()
       : await executeTool(call)
 
     await record({
       type: 'tool-end',
       toolCallId,
+      outcome: skipped ? 'skipped' : 'returned',
       output,
     })
 
@@ -124,29 +138,25 @@ export async function runStep<Tools extends ToolSet>(
     return interrupted('request-failed', error)
   }
 
-  const outputMessages: ModelMessage[] = [...result.response.messages]
+  const localResults: ToolResultPart[] = []
 
   if (result.finishReason === 'tool-calls') {
-    const results: ToolResultPart[] = []
+    for (const [position, call] of result.staticToolCalls.entries()) {
+      const output = await runTool(call, position)
 
-    for (const call of result.staticToolCalls) {
-      const output = await runTool(call)
-
-      results.push({
+      localResults.push({
         type: 'tool-result',
         toolCallId: call.toolCallId,
         toolName: call.toolName,
         output,
       })
     }
-
-    if (results.length)
-      outputMessages.push({ role: 'tool', content: results })
   }
 
   return {
     inputCount,
-    outputMessages,
+    outputMessages: result.response.messages,
+    localResults,
     text: result.text,
     finishReason: result.finishReason,
     usage: result.usage,
