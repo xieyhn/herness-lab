@@ -71,17 +71,16 @@ export function createAgentSession<Result extends RunResult>(
         const turn = {
           ...result,
           userMessage,
-          unusedSupplementCount: inbox.pendingCount(),
+          unusedSupplementCount: inbox.close(),
         }
-        finish(turn)
-
+        await finish(turn)
         done.resolve(turn)
       }
       catch (error) {
+        inbox.close()
         done.reject(error)
       }
       finally {
-        inbox.close()
         queue.shift()
       }
     }

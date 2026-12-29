@@ -26,14 +26,18 @@ export function createTurnInbox() {
     return promise
   }
 
-  function beginStep(step: number, signal: AbortSignal, record: RecordProgress) {
+  async function beginStep(
+    step: number,
+    signal: AbortSignal,
+    record: RecordProgress,
+  ) {
     activeSignal = signal
 
     const supplements = pending.map(item => item.message)
 
-    record({ type: 'step-start', supplements })
+    await record({ type: 'step-start', supplements })
 
-    for (const item of pending.splice(0))
+    for (const item of pending.splice(0, supplements.length))
       item.resolve({ status: 'included', step })
 
     return supplements
@@ -42,8 +46,12 @@ export function createTurnInbox() {
   function close() {
     activeSignal = undefined
 
-    for (const item of pending.splice(0))
+    const unused = pending.splice(0)
+
+    for (const item of unused)
       item.resolve({ status: 'unused' })
+
+    return unused.length
   }
 
   return {

@@ -37,7 +37,7 @@ export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>
     if (options.signal.aborted)
       return finish('aborted')
 
-    const supplements = inbox.beginStep(
+    const supplements = await inbox.beginStep(
       steps.length + 1,
       options.signal,
       record,
@@ -47,7 +47,7 @@ export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>
 
     const step = await runStep(messages, options, record)
 
-    record({ type: 'step-end', step })
+    await record({ type: 'step-end', step })
 
     steps.push({ ...step, supplements })
     messages.push(...step.outputMessages)

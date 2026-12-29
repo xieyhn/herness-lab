@@ -55,19 +55,31 @@ export async function runStep<Tools extends ToolSet>(
     }
   }
 
+  function skippedToolOutput(): ToolResultPart['output'] {
+    return {
+      type: 'error-text',
+      value: '用户已停止，本次调用未执行',
+    }
+  }
+
   async function runTool(call: StaticToolCall<Tools>) {
+    if (signal.aborted)
+      return skippedToolOutput()
+
     const { toolCallId, toolName, input } = call
 
-    record({
+    await record({
       type: 'tool-start',
       toolCallId,
       toolName,
       input,
     })
 
-    const output = await executeTool(call)
+    const output = signal.aborted
+      ? skippedToolOutput()
+      : await executeTool(call)
 
-    record({
+    await record({
       type: 'tool-end',
       toolCallId,
       output,
@@ -75,6 +87,9 @@ export async function runStep<Tools extends ToolSet>(
 
     return output
   }
+
+  if (signal.aborted)
+    return interrupted('aborted')
 
   let result
 
@@ -115,9 +130,7 @@ export async function runStep<Tools extends ToolSet>(
     const results: ToolResultPart[] = []
 
     for (const call of result.staticToolCalls) {
-      const output: ToolResultPart['output'] = signal.aborted
-        ? { type: 'error-text', value: '用户已停止，本次调用未执行' }
-        : await runTool(call)
+      const output = await runTool(call)
 
       results.push({
         type: 'tool-result',

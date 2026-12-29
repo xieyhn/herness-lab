@@ -81,13 +81,13 @@ function createSqliteSessionStore(
         throw new Error(`无法更新当前轮次`)
     }
 
-    function record(event: Progress) {
+    async function record(event: Progress) {
       events.push(event)
 
       write(event.type, { userMessage, events })
     }
 
-    const finish: TurnRecorder['finish'] = (turn) => {
+    const finish: TurnRecorder['finish'] = async (turn) => {
       if (id !== undefined)
         write('closed', turn)
     }

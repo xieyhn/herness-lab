@@ -11,11 +11,11 @@ export type Progress
     | { type: 'tool-end', toolCallId: string, output: ToolResultPart['output'] }
     | { type: 'step-end', step: StepRecord }
 
-export type RecordProgress = (event: Progress) => void
+export type RecordProgress = (event: Progress) => Promise<void>
 
 export interface TurnRecorder {
   record: RecordProgress
-  finish: (turn: Turn<RunResult>) => void
+  finish: (turn: Turn<RunResult>) => Promise<void>
 }
 
 export interface SessionStore {
