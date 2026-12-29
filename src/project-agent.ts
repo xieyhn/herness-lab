@@ -1,25 +1,20 @@
-import type { DeepSeekLanguageModelChatOptions } from '@ai-sdk/deepseek'
-import type { RunControl } from './agent/step.ts'
-import { deepSeek } from '@ai-sdk/deepseek'
+import type { deepSeek, DeepSeekLanguageModelChatOptions } from '@ai-sdk/deepseek'
+import type { StepActions } from './agent/step.ts'
 import { streamText } from 'ai'
 import { runAgent } from './agent/run.ts'
+import { createAgentRuntime } from './agent/runtime.ts'
 import { executePackageTool, packageTools } from './tools/package-json.ts'
 
-interface ProjectAgentOptions extends RunControl {
+interface ProjectAgentOptions {
+  model: ReturnType<typeof deepSeek>
   cwd: string
   maxSteps?: number
 }
 
-export async function runProjectAgent(prompt: string, options: ProjectAgentOptions) {
-  const { cwd, maxSteps = 3, ...control } = options
-  const model = deepSeek('deepseek-flash')
+export function createProjectAgent({ model, cwd, maxSteps = 3 }: ProjectAgentOptions) {
   const instructions = '查询项目依赖和脚本时，分别调用对应工具。只根据结果回答，查询失败时说明哪一项无法确认。'
 
-  const result = await runAgent({
-    ...control,
-    prompt,
-    maxSteps,
-
+  const actions: StepActions<typeof packageTools> = {
     generate: (messages, signal) => streamText({
       model,
       instructions,
@@ -39,12 +34,21 @@ export async function runProjectAgent(prompt: string, options: ProjectAgentOptio
     }),
 
     executeTool: call => executePackageTool(cwd, call),
-  })
-
-  return {
-    ...result,
-    modelId: model.modelId,
-    instructions,
-    toolNames: Object.keys(packageTools),
   }
+
+  return createAgentRuntime(async (prompt, control) => {
+    const result = await runAgent({
+      ...control,
+      ...actions,
+      prompt,
+      maxSteps,
+    })
+
+    return {
+      ...result,
+      modelId: model.modelId,
+      instructions,
+      toolNames: Object.keys(packageTools),
+    }
+  })
 }

@@ -1,10 +1,10 @@
 import type { FinishReason, ModelMessage, ToolSet } from 'ai'
-import type { StepActions, StepRecord } from './step.ts'
+import type { RunControl, StepActions, StepRecord } from './step.ts'
 import { runStep } from './step.ts'
 
 type RunStopReason = Exclude<FinishReason, 'tool-calls'> | 'aborted' | 'request-failed' | 'step-limit'
 
-interface RunOptions<Tools extends ToolSet> extends StepActions<Tools> {
+interface RunOptions<Tools extends ToolSet> extends StepActions<Tools>, RunControl {
   prompt: string
   maxSteps: number
 }

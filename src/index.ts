@@ -1,29 +1,39 @@
-import { runProjectAgent } from './project-agent.ts'
+import { deepSeek } from '@ai-sdk/deepseek'
+import { createProjectAgent } from './project-agent.ts'
 
 async function main() {
-  const controller = new AbortController()
-  const stopEarly = process.argv.includes('--stop')
+  const agent = createProjectAgent({
+    model: deepSeek('deepseek-flash'),
+    cwd: process.cwd(),
+  })
 
-  const result = await runProjectAgent(
-    '查出 typescript 的开发依赖版本和 typecheck 脚本是否存在，再解释这两项信息各有什么用。',
-    {
-      cwd: process.cwd(),
+  const closeEarly = process.argv.includes('--close')
+
+  try {
+    const controller = new AbortController()
+
+    const first = await agent.run('用两句话解释 TypeScript 的作用。', {
       signal: controller.signal,
+      onText: () => controller.abort(),
+    })
 
-      onText(delta) {
-        process.stdout.write(delta)
+    console.log('第一次运行', first.reason)
 
-        if (stopEarly)
-          controller.abort()
-      },
-    },
-  )
+    const pending = agent.run('请查询当前项目是否声明了 typecheck 脚本。')
 
-  console.log('\n结束原因', result.reason)
-  console.log('最后一步保留的字符数', result.text.length)
+    if (closeEarly)
+      await agent.close()
 
-  if (result.reason !== 'stop' && result.reason !== 'aborted')
-    process.exitCode = 1
+    const second = await pending
+
+    console.log('第二次运行', second.reason, second.text)
+
+    if (first.reason !== 'aborted' || second.reason !== (closeEarly ? 'aborted' : 'stop'))
+      process.exitCode = 1
+  }
+  finally {
+    await agent.close()
+  }
 }
 
 main().catch(() => {

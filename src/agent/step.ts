@@ -6,7 +6,7 @@ export interface RunControl {
   onText?: (delta: string) => void
 }
 
-export interface StepActions<Tools extends ToolSet> extends RunControl {
+export interface StepActions<Tools extends ToolSet> {
   generate: (messages: ModelMessage[], signal: AbortSignal) => ReturnType<typeof streamText<Tools>>
   executeTool: (call: StaticToolCall<Tools>) => Promise<ToolResultPart['output']>
 }
@@ -29,7 +29,7 @@ export type StepRecord = {
 
 export async function runStep<Tools extends ToolSet>(
   messages: ModelMessage[],
-  { generate, executeTool, signal, onText }: StepActions<Tools>,
+  { generate, executeTool, signal, onText }: StepActions<Tools> & RunControl,
 ): Promise<StepRecord> {
   const inputCount = messages.length
   let text = ''
