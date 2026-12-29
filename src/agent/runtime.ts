@@ -12,46 +12,50 @@ export function createAgentRuntime<Config, Result extends RunResult>(
 
   const openSessions = new Map<string, Session>()
   const lifetime = new AbortController()
-  const activeQueues = new Set<Promise<void>>()
+  const activeTasks = new Set<Promise<unknown>>()
+  const openingSessions = new Map<string, Promise<Session>>()
+  const configuring = new Set<string>()
 
   function ensureRuntimeOpen() {
     if (lifetime.signal.aborted)
       throw new Error(`Agent 已关闭`)
   }
 
-  function runTurn(id: string, input: TurnInput, options: Partial<RunControl>) {
-    ensureRuntimeOpen()
+  function prepareControl(id: string, options: Partial<RunControl>): RunControl {
+    if (configuring.has(id))
+      throw new Error('会话正在切换配置')
 
     const signal = options.signal
       ? AbortSignal.any([lifetime.signal, options.signal])
       : lifetime.signal
 
-    const config = resolveSelection(catalog.getSelection(id))
-
-    return execute(config, input, { ...options, signal })
+    return { ...options, signal }
   }
 
-  async function track(task: Promise<void>) {
-    activeQueues.add(task)
+  async function track<T>(task: Promise<T>) {
+    activeTasks.add(task)
 
     try {
-      await task
+      return await task
     }
     finally {
-      activeQueues.delete(task)
+      activeTasks.delete(task)
     }
   }
 
-  function openSession(id: string) {
+  async function loadSession(id: string) {
+    const store = await catalog.open(id)
     ensureRuntimeOpen()
 
-    const active = openSessions.get(id)
+    async function run(input: TurnInput, control: RunControl) {
+      ensureRuntimeOpen()
 
-    if (active)
-      return active
+      const selection = await catalog.getSelection(id)
 
-    const store = catalog.open(id)
-    const run = (input: TurnInput, options: Partial<RunControl>) => runTurn(id, input, options)
+      ensureRuntimeOpen()
+
+      return execute(resolveSelection(selection), input, control)
+    }
 
     const session = createAgentSession(run, store, {
       ensureOpen: () => {
@@ -61,6 +65,8 @@ export function createAgentRuntime<Config, Result extends RunResult>(
           throw new Error(`会话已关闭`)
       },
 
+      prepareControl: options => prepareControl(id, options),
+
       track,
     })
 
@@ -69,37 +75,77 @@ export function createAgentRuntime<Config, Result extends RunResult>(
     return session
   }
 
-  function createSession(selection = catalog.defaults) {
+  async function openSession(id: string) {
+    ensureRuntimeOpen()
+
+    const existing = openSessions.get(id) ?? openingSessions.get(id)
+
+    if (existing)
+      return existing
+
+    const task = track(loadSession(id))
+
+    openingSessions.set(id, task)
+
+    try {
+      return await task
+    }
+    finally {
+      openingSessions.delete(id)
+    }
+  }
+
+  async function createSession(selection = catalog.defaults) {
     ensureRuntimeOpen()
 
     resolveSelection(selection)
 
-    return openSession(catalog.create(selection))
+    const id = await track(catalog.create(selection))
+
+    return openSession(id)
   }
 
-  function configureSession(id: string, selection: SessionSelection) {
-    if (openSession(id).isBusy())
-      throw new Error(`会话仍有任务，暂时不能切换配置`)
-
-    resolveSelection(selection)
-
-    catalog.setSelection(id, selection)
-  }
-
-  function listSessions() {
+  async function configureSession(id: string, selection: SessionSelection) {
     ensureRuntimeOpen()
 
-    return catalog.list()
+    if (configuring.has(id) || openSessions.get(id)?.isBusy())
+      throw new Error('会话忙碌，暂时不能切换配置')
+
+    const next = { ...selection }
+
+    resolveSelection(next)
+
+    configuring.add(id)
+
+    try {
+      await openSession(id)
+
+      ensureRuntimeOpen()
+
+      await track(catalog.setSelection(id, next))
+    }
+    finally {
+      configuring.delete(id)
+    }
   }
 
-  function renameSession(id: string, title: string) {
+  async function listSessions() {
     ensureRuntimeOpen()
 
-    catalog.rename(id, title)
+    return track(catalog.list())
+  }
+
+  async function renameSession(id: string, title: string) {
+    ensureRuntimeOpen()
+
+    return track(catalog.rename(id, title))
   }
 
   function closeSession(id: string) {
     ensureRuntimeOpen()
+
+    if (openingSessions.has(id) || configuring.has(id))
+      throw new Error('会话正在打开或切换配置')
 
     if (openSessions.get(id)?.isBusy())
       throw new Error('会话仍有任务，请等待任务结束后再关闭')
@@ -109,7 +155,7 @@ export function createAgentRuntime<Config, Result extends RunResult>(
 
   async function close() {
     lifetime.abort()
-    await Promise.allSettled(activeQueues)
+    await Promise.allSettled(activeTasks)
     openSessions.clear()
   }
 

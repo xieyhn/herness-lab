@@ -2,7 +2,7 @@ import type { ModelMessage, UserModelMessage } from 'ai'
 import type { TurnInbox } from './inbox.ts'
 import type { RunResult, TurnInput } from './run.ts'
 import type { RunControl } from './step.ts'
-import type { SessionStore } from './store.ts'
+import type { SavedTurn, SessionStore } from './store.ts'
 import { createTurnInbox } from './inbox.ts'
 
 export type Turn<Result> = Result & {
@@ -18,17 +18,18 @@ interface QueuedTurn<Result> {
 }
 
 export function createAgentSession<Result extends RunResult>(
-  runTurn: (input: TurnInput, options: Partial<RunControl>) => Promise<Result>,
+  runTurn: (input: TurnInput, control: RunControl) => Promise<Result>,
   store: SessionStore,
   lifecycle: {
     ensureOpen: () => void
-    track: (task: Promise<void>) => Promise<void>
+    prepareControl: (options: Partial<RunControl>) => RunControl
+    track: <T>(task: Promise<T>) => Promise<T>
   },
 ) {
   const queue: QueuedTurn<Result>[] = []
 
-  function buildHistory(): ModelMessage[] {
-    return store.getTurns().flatMap((turn) => {
+  function buildHistory(turns: SavedTurn[]): ModelMessage[] {
+    return turns.flatMap((turn) => {
       const output = turn.steps.flatMap((step) => {
         if (!step.outputMessages.length)
           return []
@@ -56,18 +57,28 @@ export function createAgentSession<Result extends RunResult>(
 
       try {
         lifecycle.ensureOpen()
-        store.checkReady()
+
+        const control = lifecycle.prepareControl(options)
+
+        inbox.activate(control.signal)
+
+        await store.checkReady()
+
+        lifecycle.ensureOpen()
 
         const userMessage: UserModelMessage = {
           role: 'user',
           content: prompt,
         }
 
-        const messages = buildHistory()
+        const messages = buildHistory(await store.getTurns())
         messages.push(userMessage)
 
         const { record, finish } = store.prepareTurn(userMessage)
-        const result = await runTurn({ inputMessages: messages, inbox, record }, options)
+        const result = await runTurn(
+          { inputMessages: messages, inbox, record },
+          control,
+        )
         const turn = {
           ...result,
           userMessage,
@@ -87,6 +98,8 @@ export function createAgentSession<Result extends RunResult>(
   }
 
   function start(prompt: string, options: Partial<RunControl> = {}) {
+    lifecycle.ensureOpen()
+
     const inbox = createTurnInbox()
     const done = Promise.withResolvers<Turn<Result>>()
 
@@ -98,14 +111,14 @@ export function createAgentSession<Result extends RunResult>(
     return { result: done.promise, steer: inbox.steer }
   }
 
-  function run(prompt: string, options: Partial<RunControl> = {}) {
+  async function run(prompt: string, options: Partial<RunControl> = {}) {
     return start(prompt, options).result
   }
 
-  function getTurns() {
+  async function getTurns() {
     lifecycle.ensureOpen()
 
-    return store.getTurns()
+    return lifecycle.track(store.getTurns())
   }
 
   return {

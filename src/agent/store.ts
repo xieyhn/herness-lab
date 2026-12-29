@@ -21,9 +21,9 @@ export interface TurnRecorder {
 export interface SessionStore {
   id: string
 
-  checkReady: () => void
+  checkReady: () => Promise<void>
 
-  getTurns: () => SavedTurn[]
+  getTurns: () => Promise<SavedTurn[]>
 
   prepareTurn: (userMessage: UserModelMessage) => TurnRecorder
 }
@@ -36,17 +36,17 @@ export interface SessionSummary {
 export interface SessionCatalog {
   defaults: SessionSelection
 
-  create: (selection: SessionSelection) => string
+  create: (selection: SessionSelection) => Promise<string>
 
-  list: () => SessionSummary[]
+  list: () => Promise<SessionSummary[]>
 
-  rename: (id: string, title: string) => void
+  rename: (id: string, title: string) => Promise<void>
 
-  open: (id: string) => SessionStore
+  open: (id: string) => Promise<SessionStore>
 
-  getSelection: (id: string) => SessionSelection
+  getSelection: (id: string) => Promise<SessionSelection>
 
-  setSelection: (id: string, selection: SessionSelection) => void
+  setSelection: (id: string, selection: SessionSelection) => Promise<void>
 }
 
 export const selectionSchema = z.object({

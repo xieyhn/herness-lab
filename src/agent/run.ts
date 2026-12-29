@@ -39,7 +39,6 @@ export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>
 
     const supplements = await inbox.beginStep(
       steps.length + 1,
-      options.signal,
       record,
     )
 

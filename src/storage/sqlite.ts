@@ -44,7 +44,7 @@ function createSqliteSessionStore(
     WHERE id = ? AND phase <> 'closed'
   `)
 
-  function checkReady() {
+  async function checkReady() {
     const row = pending.get(sessionId)
 
     if (!row)
@@ -59,7 +59,7 @@ function createSqliteSessionStore(
     )
   }
 
-  function getTurns() {
+  async function getTurns() {
     return list.all(sessionId).map((row) => {
       const data = z.string().parse(row.data)
 
@@ -174,7 +174,7 @@ export function createSqliteSessionCatalog(
     LIMIT 1
   `)
 
-  function create(selection: SessionSelection) {
+  async function create(selection: SessionSelection) {
     const id = randomUUID()
 
     insert.run(id, JSON.stringify(selectionSchema.parse(selection)))
@@ -182,7 +182,7 @@ export function createSqliteSessionCatalog(
     return id
   }
 
-  function getSelection(id: string) {
+  function readSelection(id: string) {
     const row = find.get(id)
 
     if (!row)
@@ -193,8 +193,8 @@ export function createSqliteSessionCatalog(
     return selectionSchema.parse(JSON.parse(data))
   }
 
-  function setSelection(id: string, selection: SessionSelection) {
-    const current = getSelection(id)
+  async function setSelection(id: string, selection: SessionSelection) {
+    const current = readSelection(id)
 
     if (current.presetKey !== selection.presetKey && started.get(id))
       throw new Error(`会话已开始，不能更换预设`)
@@ -202,7 +202,7 @@ export function createSqliteSessionCatalog(
     updateSelection.run(JSON.stringify(selectionSchema.parse(selection)), id)
   }
 
-  function list() {
+  async function list() {
     return summaries.all().map(row => ({
       id: z.string().parse(row.id),
       title: typeof row.manual_title === 'string'
@@ -211,7 +211,7 @@ export function createSqliteSessionCatalog(
     }))
   }
 
-  function rename(id: string, title: string) {
+  async function rename(id: string, title: string) {
     const name = title.trim()
 
     if (!name)
@@ -221,13 +221,13 @@ export function createSqliteSessionCatalog(
       throw new Error('会话不存在')
   }
 
-  function open(id: string) {
+  async function open(id: string) {
     if (!find.get(id))
       throw new Error('会话不存在')
 
     const store = createSqliteSessionStore(db, id)
 
-    store.checkReady()
+    await store.checkReady()
 
     return store
   }
@@ -238,7 +238,7 @@ export function createSqliteSessionCatalog(
     list,
     rename,
     open,
-    getSelection,
+    getSelection: async id => readSelection(id),
     setSelection,
   }
 }

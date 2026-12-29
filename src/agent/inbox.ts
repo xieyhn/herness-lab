@@ -26,14 +26,17 @@ export function createTurnInbox() {
     return promise
   }
 
+  function activate(signal: AbortSignal) {
+    activeSignal = signal
+  }
+
   async function beginStep(
     step: number,
-    signal: AbortSignal,
     record: RecordProgress,
   ) {
-    activeSignal = signal
-
-    const supplements = pending.map(item => item.message)
+    const supplements = step === 1
+      ? []
+      : pending.map(item => item.message)
 
     await record({ type: 'step-start', supplements })
 
@@ -55,6 +58,7 @@ export function createTurnInbox() {
   }
 
   return {
+    activate,
     steer,
     beginStep,
     close,
