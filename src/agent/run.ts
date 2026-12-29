@@ -5,24 +5,21 @@ import { runStep } from './step.ts'
 type RunStopReason = Exclude<FinishReason, 'tool-calls'> | 'aborted' | 'request-failed' | 'step-limit'
 
 interface RunOptions<Tools extends ToolSet> extends StepActions<Tools>, RunControl {
-  prompt: string
+  inputMessages: ModelMessage[]
   maxSteps: number
 }
 
 export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>) {
-  const { prompt, maxSteps } = options
+  const { inputMessages, maxSteps } = options
 
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1)
     throw new RangeError(`maxSteps 必须是正整数`)
 
-  const messages: ModelMessage[] = [
-    { role: 'user', content: prompt },
-  ]
-
+  const messages: ModelMessage[] = [...inputMessages]
   const steps: StepRecord[] = []
 
   function finish(reason: RunStopReason, text = '') {
-    return { reason, text, steps, messages }
+    return { reason, text, steps }
   }
 
   while (steps.length < maxSteps) {
@@ -46,3 +43,5 @@ export async function runAgent<Tools extends ToolSet>(options: RunOptions<Tools>
 
   return finish('step-limit')
 }
+
+export type RunResult = Awaited<ReturnType<typeof runAgent>>

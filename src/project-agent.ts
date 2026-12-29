@@ -12,7 +12,7 @@ interface ProjectAgentOptions {
 }
 
 export function createProjectAgent({ model, cwd, maxSteps = 3 }: ProjectAgentOptions) {
-  const instructions = '查询项目依赖和脚本时，分别调用对应工具。只根据结果回答，查询失败时说明哪一项无法确认。'
+  const instructions = '首次查询项目依赖和脚本时，分别调用对应工具。回顾之前的查询时，引用本次对话中已有的工具结果。没有记录就明确说明。用户要求重新核实时再调用工具。'
 
   const actions: StepActions<typeof packageTools> = {
     generate: (messages, signal) => streamText({
@@ -36,11 +36,11 @@ export function createProjectAgent({ model, cwd, maxSteps = 3 }: ProjectAgentOpt
     executeTool: call => executePackageTool(cwd, call),
   }
 
-  return createAgentRuntime(async (prompt, control) => {
+  return createAgentRuntime(async (inputMessages, control) => {
     const result = await runAgent({
       ...control,
       ...actions,
-      prompt,
+      inputMessages,
       maxSteps,
     })
 
