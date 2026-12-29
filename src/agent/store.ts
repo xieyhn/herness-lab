@@ -5,8 +5,14 @@ import type { StepRecord } from './step.ts'
 import { assistantModelMessageSchema, toolModelMessageSchema, userModelMessageSchema } from 'ai'
 import z from 'zod'
 
+export interface StepStart {
+  type: 'step-start'
+  stepNo: number
+  supplements: UserModelMessage[]
+}
+
 export type Progress
-  = | { type: 'step-start', supplements: UserModelMessage[] }
+  = | StepStart
     | { type: 'tool-start', toolCallId: string, toolName: string, input: unknown }
     | { type: 'tool-end', toolCallId: string, output: ToolResultPart['output'] }
     | { type: 'step-end', step: StepRecord }
@@ -55,6 +61,12 @@ export const selectionSchema = z.object({
 })
 
 export type SessionSelection = z.infer<typeof selectionSchema>
+
+export interface TurnSnapshot extends SessionSelection {
+  modelId: string
+  instructions: string
+  toolNames: string[]
+}
 
 export const savedTurnSchema = z.looseObject({
   userMessage: userModelMessageSchema,

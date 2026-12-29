@@ -38,7 +38,7 @@ export function createTurnInbox() {
       ? []
       : pending.map(item => item.message)
 
-    await record({ type: 'step-start', supplements })
+    await record({ type: 'step-start', stepNo: step, supplements })
 
     for (const item of pending.splice(0, supplements.length))
       item.resolve({ status: 'included', step })

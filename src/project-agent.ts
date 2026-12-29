@@ -1,5 +1,5 @@
 import type { StepActions } from './agent/step.ts'
-import type { SessionCatalog, SessionSelection } from './agent/store.ts'
+import type { SessionCatalog, SessionSelection, TurnSnapshot } from './agent/store.ts'
 import type { ModelCatalog } from './models.ts'
 import { streamText } from 'ai'
 import { runAgent } from './agent/run.ts'
@@ -43,18 +43,22 @@ export function createProjectAgent({ catalog, models, cwd, maxSteps = 3 }: Proje
     if (!model || !preset)
       throw new Error(`所选模型或预设不可用`)
 
-    return {
+    const snapshot = {
       ...selection,
-      model,
-      ...preset,
-    }
+      modelId: model.modelId,
+      instructions: preset.instructions,
+      toolNames: [...preset.toolNames],
+    } satisfies TurnSnapshot
+
+    return { model, snapshot }
   }
 
   return createAgentRuntime(
     catalog,
     resolveSelection,
     async (config, input, control) => {
-      const { model, instructions, toolNames, modelKey, presetKey } = config
+      const { model, snapshot } = config
+      const { instructions, toolNames } = snapshot
 
       const actions: StepActions<typeof packageTools> = {
         generate: (messages, signal) => streamText({
@@ -91,11 +95,7 @@ export function createProjectAgent({ catalog, models, cwd, maxSteps = 3 }: Proje
 
       return {
         ...result,
-        modelKey,
-        presetKey,
-        modelId: model.modelId,
-        instructions,
-        toolNames: [...toolNames],
+        ...snapshot,
       }
     },
   )
