@@ -1,26 +1,28 @@
 import { runProjectAgent } from './project-agent.ts'
 
 async function main() {
+  const controller = new AbortController()
+  const stopEarly = process.argv.includes('--stop')
+
   const result = await runProjectAgent(
-    '请查出 devDependencies 中 typescript 的版本声明，并确认项目有没有 typecheck 脚本。',
-    process.cwd(),
-    3,
+    '查出 typescript 的开发依赖版本和 typecheck 脚本是否存在，再解释这两项信息各有什么用。',
+    {
+      cwd: process.cwd(),
+      signal: controller.signal,
+
+      onText(delta) {
+        process.stdout.write(delta)
+
+        if (stopEarly)
+          controller.abort()
+      },
+    },
   )
 
-  console.table(result.steps.map((step, index) => ({
-    step: index + 1,
-    inputCount: step.inputCount,
-    output: step.outputMessages.map(message => message.role).join(', '),
-    finish: step.finishReason === null
-      ? `请求失败 ${step.httpStatus ?? ''}`
-      : step.finishReason,
-    inputTokens: step.usage?.inputTokens ?? '-',
-    outputTokens: step.usage?.outputTokens ?? '-',
-  })))
+  console.log('\n结束原因', result.reason)
+  console.log('最后一步保留的字符数', result.text.length)
 
-  console.log(result.reason, result.text)
-
-  if (result.reason !== 'stop')
+  if (result.reason !== 'stop' && result.reason !== 'aborted')
     process.exitCode = 1
 }
 

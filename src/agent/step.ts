@@ -1,10 +1,17 @@
-import type { FinishReason, generateText, LanguageModelUsage, ModelMessage, StaticToolCall, ToolResultPart, ToolSet } from 'ai'
+import type { FinishReason, LanguageModelUsage, ModelMessage, StaticToolCall, streamText, ToolResultPart, ToolSet } from 'ai'
 import { AISDKError, APICallError } from 'ai'
 
-export interface StepActions<Tools extends ToolSet> {
-  generate: (messages: ModelMessage[]) => ReturnType<typeof generateText<Tools>>
+export interface RunControl {
+  signal: AbortSignal
+  onText?: (delta: string) => void
+}
+
+export interface StepActions<Tools extends ToolSet> extends RunControl {
+  generate: (messages: ModelMessage[], signal: AbortSignal) => ReturnType<typeof streamText<Tools>>
   executeTool: (call: StaticToolCall<Tools>) => Promise<ToolResultPart['output']>
 }
+
+type Interruption = 'aborted' | 'request-failed'
 
 export type StepRecord = {
   inputCount: number
@@ -12,47 +19,88 @@ export type StepRecord = {
   text: string
 } & (
   | { finishReason: FinishReason, usage: LanguageModelUsage }
-  | { finishReason: null, usage: null, httpStatus: number | undefined }
+  | {
+    finishReason: null
+    usage: null
+    interruption: Interruption
+    httpStatus: number | undefined
+  }
 )
 
 export async function runStep<Tools extends ToolSet>(
   messages: ModelMessage[],
-  { generate, executeTool }: StepActions<Tools>,
+  { generate, executeTool, signal, onText }: StepActions<Tools>,
 ): Promise<StepRecord> {
   const inputCount = messages.length
+  let text = ''
 
-  let result
+  function interrupted(interruption: Interruption, error?: unknown): StepRecord {
+    const outputMessages: ModelMessage[] = []
 
-  try {
-    result = await generate(messages)
-  }
-  catch (error) {
-    if (!AISDKError.isInstance(error))
-      throw error
+    if (text)
+      outputMessages.push({ role: 'assistant', content: text })
 
     return {
       inputCount,
-      outputMessages: [],
-      text: '',
+      outputMessages,
+      text,
       finishReason: null,
       usage: null,
+      interruption,
       httpStatus: APICallError.isInstance(error)
         ? error.statusCode
         : undefined,
     }
   }
 
-  const outputMessages: ModelMessage[] = [...result.responseMessages]
+  let result
+
+  try {
+    const generation = generate(messages, signal)
+
+    for await (const part of generation.stream) {
+      if (signal.aborted || part.type === 'abort')
+        return interrupted('aborted')
+
+      if (part.type === 'error')
+        return interrupted('request-failed', part.error)
+
+      if (part.type === 'text-delta') {
+        text += part.text
+        onText?.(part.text)
+      }
+    }
+
+    if (signal.aborted)
+      return interrupted('aborted')
+
+    result = await generation.finalStep
+  }
+  catch (error) {
+    if (signal.aborted)
+      return interrupted('aborted')
+
+    if (!AISDKError.isInstance(error))
+      throw error
+
+    return interrupted('request-failed', error)
+  }
+
+  const outputMessages: ModelMessage[] = [...result.response.messages]
 
   if (result.finishReason === 'tool-calls') {
     const results: ToolResultPart[] = []
 
     for (const call of result.staticToolCalls) {
+      const output: ToolResultPart['output'] = signal.aborted
+        ? { type: 'error-text', value: '用户已停止，本次调用未执行' }
+        : await executeTool(call)
+
       results.push({
         type: 'tool-result',
         toolCallId: call.toolCallId,
         toolName: call.toolName,
-        output: await executeTool(call),
+        output,
       })
     }
 
