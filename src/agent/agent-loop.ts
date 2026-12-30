@@ -1,9 +1,9 @@
-import type { FinishReason, ModelMessage, streamText, ToolSet, UserModelMessage } from 'ai'
+import type { FinishReason, ModelMessage, ToolSet, UserModelMessage } from 'ai'
 import type { TurnInbox } from './inbox.ts'
 import type { ResponseMessage } from './messages.ts'
-import type { ModelRequestSummary } from './model-request.ts'
+import type { Generate, ModelRequestSummary } from './model-request.ts'
 import type { RecordProgress } from './store.ts'
-import type { ToolDispatch } from './tools.ts'
+import type { GetTool } from './tool-catalog.ts'
 import { buildStepMessages } from './messages.ts'
 import { requestModel } from './model-request.ts'
 import { runLocalTools } from './tools.ts'
@@ -15,27 +15,22 @@ export interface TurnControl {
   onText?: (delta: string) => void
 }
 
-export interface StepActions<Tools extends ToolSet> extends ToolDispatch<Tools> {
-  generate: (
-    messages: ModelMessage[],
-    signal: AbortSignal,
-  ) => ReturnType<typeof streamText<Tools>>
-}
-
-export interface TurnInput {
+interface TurnInput extends TurnControl {
   inputMessages: ModelMessage[]
   inbox: TurnInbox
   record: RecordProgress
 }
 
-export type StepRecord = ModelRequestSummary & {
+type StepRecord = ModelRequestSummary & {
   supplements: UserModelMessage[]
   outputMessages: ResponseMessage[]
 }
 
-export type AgentLoop = (input: TurnInput, control: TurnControl) => Promise<AgentLoopResult>
+export type AgentLoop = (input: TurnInput) => Promise<AgentLoopResult>
 
-interface AgentLoopOptions<Tools extends ToolSet> extends StepActions<Tools>, TurnControl, TurnInput {
+interface AgentLoopOptions<Tools extends ToolSet> extends TurnInput {
+  generate: Generate<Tools>
+  getTool: GetTool<Tools>
   maxSteps: number
 }
 
@@ -63,17 +58,14 @@ function createTextNotifier(onText: TurnControl['onText']) {
 }
 
 export async function runAgentLoop<Tools extends ToolSet>(options: AgentLoopOptions<Tools>) {
-  const { inputMessages, inbox, maxSteps, record, signal, generate, getTool, authorizeTool } = options
+  const { inputMessages, inbox, maxSteps, record, signal, generate, getTool } = options
 
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1)
     throw new RangeError(`maxSteps 必须是正整数`)
 
   const messages = [...inputMessages]
   const steps: StepRecord[] = []
-  const control = {
-    signal,
-    onText: createTextNotifier(options.onText),
-  }
+  const onText = createTextNotifier(options.onText)
 
   async function executeStep(stepNo: number): Promise<StepRecord> {
     const batch = stepNo === 1
@@ -86,7 +78,7 @@ export async function runAgentLoop<Tools extends ToolSet>(options: AgentLoopOpti
     batch?.confirmIncluded(stepNo)
     messages.push(...supplements)
 
-    const { modelResult, pendingCalls } = await requestModel<Tools>(messages, generate, control)
+    const { modelResult, pendingCalls } = await requestModel(messages, generate, signal, onText)
 
     await record({ type: 'model-end', modelResult, calls: pendingCalls })
 
@@ -94,7 +86,6 @@ export async function runAgentLoop<Tools extends ToolSet>(options: AgentLoopOpti
       calls: pendingCalls,
       finishReason: modelResult.finishReason,
       getTool,
-      authorizeTool,
       signal,
       record,
     })

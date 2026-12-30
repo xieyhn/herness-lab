@@ -33,15 +33,18 @@ export function createModelCatalog(models: Model[]) {
     return model
   }
 
-  // 同名实例可能绑定了不同的请求设置，恢复时只能找回已注册的实例。
-  function getModelRef(model: Model): ModelRef {
-    const { provider, modelId } = model
+  function select(model: Model, allowedModels: Model[]): ModelRef {
+    // 同名实例可能使用不同的请求设置，恢复时只能找回已注册的实例。
+    for (const candidate of allowedModels) {
+      if (resolve(candidate) !== candidate)
+        throw new Error(`请使用已注册的模型实例「${candidate.provider} / ${candidate.modelId}」`)
+    }
 
-    if (resolve(model) !== model)
-      throw new Error(`请使用已注册的模型实例「${provider} / ${modelId}」`)
+    if (!allowedModels.includes(model))
+      throw new Error('当前 Profile 不允许使用该模型，请重新选择')
 
-    return { provider, modelId }
+    return { provider: model.provider, modelId: model.modelId }
   }
 
-  return { resolve, getModelRef }
+  return { resolve, select }
 }

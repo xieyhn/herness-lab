@@ -1,7 +1,7 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import z from 'zod'
 import { modelRefSchema } from '../agent/model-catalog.ts'
-import { historyTurnSchema, IncompleteTurnError, savedTurnSchema } from '../agent/store.ts'
+import { historyTurnSchema, IncompleteTurnError, profileIdSchema, savedTurnSchema, TurnConflictError } from '../agent/store.ts'
 import { readTransaction } from './sqlite-transaction.ts'
 
 type Row = Record<string, SQLOutputValue>
@@ -115,9 +115,9 @@ function modelFields(row: Row) {
   return { provider: row.model_provider, modelId: row.model_id }
 }
 
-export function readReadySessionModel(db: DatabaseSync, sessionId: string) {
+export function readReadySession(db: DatabaseSync, sessionId: string) {
   const row = db.prepare(`
-    SELECT s.model_provider, s.model_id, t.turn_no, EXISTS (
+    SELECT s.profile_id, s.model_provider, s.model_id, t.turn_no, EXISTS (
       SELECT 1
       FROM steps p
       JOIN tool_calls c ON c.step_id = p.id
@@ -141,14 +141,23 @@ export function readReadySessionModel(db: DatabaseSync, sessionId: string) {
     )
   }
 
-  return modelRefSchema.parse(modelFields(row))
+  return {
+    profileId: profileIdSchema.parse(row.profile_id),
+    model: modelRefSchema.parse(modelFields(row)),
+  }
 }
 
-export async function loadTurnContext(db: DatabaseSync, id: string) {
-  const { model, rows } = readTransaction(db, () => ({
-    model: readReadySessionModel(db, id),
-    rows: readRows(db, id, 'context'),
-  }))
+export async function loadTurnContext(db: DatabaseSync, id: string, profileId: string) {
+  const { model, rows } = readTransaction(db, () => {
+    const session = readReadySession(db, id)
+    if (session.profileId !== profileId)
+      throw new TurnConflictError('会话的 Profile 已变化，请重新打开会话后再试')
+
+    return {
+      model: session.model,
+      rows: readRows(db, id, 'context'),
+    }
+  })
 
   const history = groupHistory(rows).map(({ turn, userMessage, steps }) =>
     historyTurnSchema.parse({
@@ -175,6 +184,7 @@ export async function readSqliteTurns(db: DatabaseSync, id: string) {
     turnNo: turn.turn_no,
     model: modelFields(turn),
     instructions: turn.instructions,
+    toolNames: decode(turn.tool_names_json),
     reason: turn.reason,
     text: turn.final_text,
     unusedSupplementCount: turn.unused_supplement_count,

@@ -1,4 +1,4 @@
-import type { ModelRef } from './model-catalog.ts'
+import type { Model } from './model-catalog.ts'
 import type { Session, SessionDefinition } from './session.ts'
 import type { SessionCatalog } from './store.ts'
 import { createSession } from './session.ts'
@@ -90,8 +90,13 @@ export function createRuntime(
       await releaseEntry(id, entry)
   }
 
-  async function createAndOpenSession(model: ModelRef) {
-    const id = await runCatalogOperation(() => sessionCatalog.create(model))
+  async function createAndOpenSession({ profileId, model }: { profileId: string, model?: Model }) {
+    const id = await runCatalogOperation(async () => {
+      const ref = await definition.resolveModel(profileId, signal, model)
+      signal.throwIfAborted()
+      return sessionCatalog.create(ref, profileId)
+    })
+
     return openSession(id)
   }
 
@@ -126,7 +131,7 @@ export function createRuntime(
   }
 
   return {
-    createAndOpenSession,
+    createSession: createAndOpenSession,
     forkSession,
     openSession,
     releaseSession,

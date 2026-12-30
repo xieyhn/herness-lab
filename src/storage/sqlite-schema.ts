@@ -8,6 +8,7 @@ export function initializeSqliteSchema(db: DatabaseSync) {
 
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
+      profile_id TEXT NOT NULL CHECK (length(trim(profile_id)) > 0),
       created_at TEXT NOT NULL DEFAULT (${nowUtc}),
       updated_at TEXT NOT NULL DEFAULT (${nowUtc}),
       last_activity_at TEXT NOT NULL DEFAULT (${nowUtc}),
@@ -30,22 +31,19 @@ export function initializeSqliteSchema(db: DatabaseSync) {
 
     CREATE TABLE IF NOT EXISTS turns (
       id INTEGER PRIMARY KEY,
-
       session_id TEXT NOT NULL REFERENCES sessions(id),
-
       turn_no INTEGER NOT NULL CHECK (turn_no >= 1),
-
       user_message_json TEXT NOT NULL
         CHECK (json_valid(user_message_json)),
-
       model_provider TEXT NOT NULL CHECK (length(model_provider) > 0),
       model_id TEXT NOT NULL CHECK (length(model_id) > 0),
       instructions TEXT NOT NULL,
 
+      tool_names_json TEXT NOT NULL
+        CHECK (json_valid(tool_names_json) AND json_type(tool_names_json) = 'array'),
+
       reason TEXT CHECK (length(reason) > 0),
-
       final_text TEXT,
-
       unused_supplement_count INTEGER
         CHECK (unused_supplement_count >= 0),
 

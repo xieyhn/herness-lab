@@ -13,6 +13,7 @@ interface ActiveStep {
 export function createSqliteTurnRecorder(
   db: DatabaseSync,
   sessionId: string,
+  profileId: string,
   userMessage: UserModelMessage,
   snapshot: TurnSnapshot,
   lastTurnId: number | null,
@@ -20,6 +21,7 @@ export function createSqliteTurnRecorder(
   const beginStep = createSqliteStepWriter(
     db,
     sessionId,
+    profileId,
     userMessage,
     snapshot,
     lastTurnId,

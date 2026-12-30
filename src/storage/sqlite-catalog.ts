@@ -4,7 +4,7 @@ import type { SessionCatalog } from '../agent/store.ts'
 import { randomUUID } from 'node:crypto'
 import z from 'zod'
 import { modelRefSchema } from '../agent/model-catalog.ts'
-import { automaticTitle } from '../agent/store.ts'
+import { automaticTitle, profileIdSchema } from '../agent/store.ts'
 import { readSqliteTurns } from './sqlite-history.ts'
 import { initializeSqliteSchema } from './sqlite-schema.ts'
 import { openSqliteSession } from './sqlite-session.ts'
@@ -16,17 +16,18 @@ export function createSqliteSessionCatalog(db: DatabaseSync): SessionCatalog {
   initializeSqliteSchema(db)
 
   const insert = db.prepare(`
-    INSERT INTO sessions(id, model_provider, model_id)
-    VALUES (?, ?, ?)
+    INSERT INTO sessions(id, profile_id, model_provider, model_id)
+    VALUES (?, ?, ?, ?)
   `)
 
   const updateTitle = db.prepare(`
     UPDATE sessions SET manual_title = ? WHERE id = ?
   `)
 
-  const summaries = db.prepare(`
+  const listSessions = db.prepare(`
     SELECT
       s.id,
+      s.profile_id,
       s.manual_title,
       s.created_at,
       s.updated_at,
@@ -48,12 +49,13 @@ export function createSqliteSessionCatalog(db: DatabaseSync): SessionCatalog {
   `)
 
   const createBranch = db.prepare(`
-    INSERT INTO sessions(id, model_provider, model_id)
-    SELECT ?, model_provider, model_id
-    FROM session_turns
-    WHERE visible_session_id = ?
-      AND id = ?
-      AND reason IS NOT NULL
+    INSERT INTO sessions(id, profile_id, model_provider, model_id)
+    SELECT ?, s.profile_id, t.model_provider, t.model_id
+    FROM session_turns t
+    JOIN sessions s ON s.id = t.visible_session_id
+    WHERE t.visible_session_id = ?
+      AND t.id = ?
+      AND t.reason IS NOT NULL
   `)
 
   const inheritPrefix = db.prepare(`
@@ -68,11 +70,11 @@ export function createSqliteSessionCatalog(db: DatabaseSync): SessionCatalog {
       AND reason IS NOT NULL
   `)
 
-  async function create(model: ModelRef) {
+  async function create(model: ModelRef, profileId: string) {
     const { provider, modelId } = modelRefSchema.parse(model)
     const id = randomUUID()
 
-    insert.run(id, provider, modelId)
+    insert.run(id, profileIdSchema.parse(profileId), provider, modelId)
 
     return id
   }
@@ -93,8 +95,9 @@ export function createSqliteSessionCatalog(db: DatabaseSync): SessionCatalog {
   }
 
   async function list() {
-    return summaries.all().map(row => ({
+    return listSessions.all().map(row => ({
       id: z.string().parse(row.id),
+      profileId: profileIdSchema.parse(row.profile_id),
       title: typeof row.manual_title === 'string'
         ? row.manual_title
         : automaticTitle(row.first_prompt),

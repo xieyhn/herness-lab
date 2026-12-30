@@ -7,6 +7,7 @@ import { writeTransaction } from './sqlite-transaction.ts'
 export function createSqliteStepWriter(
   db: DatabaseSync,
   sessionId: string,
+  profileId: string,
   userMessage: UserModelMessage,
   snapshot: TurnSnapshot,
   lastTurnId: number | null,
@@ -25,7 +26,8 @@ export function createSqliteStepWriter(
       user_message_json,
       model_provider,
       model_id,
-      instructions
+      instructions,
+      tool_names_json
     )
     SELECT
       s.id,
@@ -33,10 +35,12 @@ export function createSqliteStepWriter(
       :message,
       s.model_provider,
       s.model_id,
-      :instructions
+      :instructions,
+      :toolNames
     FROM sessions s
     LEFT JOIN latest ON TRUE
     WHERE s.id = :sessionId
+      AND s.profile_id = :profileId
       AND s.model_provider = :provider AND s.model_id = :modelId
       AND latest.id IS :lastTurnId
   `)
@@ -78,15 +82,17 @@ export function createSqliteStepWriter(
   function startTurn() {
     const result = insertTurn.run({
       sessionId,
+      profileId,
       lastTurnId,
       message: JSON.stringify(userMessage),
       provider: snapshot.model.provider,
       modelId: snapshot.model.modelId,
       instructions: snapshot.instructions,
+      toolNames: JSON.stringify(snapshot.toolNames),
     })
 
     if (result.changes !== 1)
-      throw new TurnConflictError('会话模型或历史已变化，请重新读取后再试')
+      throw new TurnConflictError('会话的 Profile、模型或历史已变化，请重新打开会话后再试')
 
     return result.lastInsertRowid
   }

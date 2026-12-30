@@ -1,9 +1,13 @@
-import type { FinishReason, LanguageModelUsage, ModelMessage, ToolSet, TypedToolCall } from 'ai'
-import type { StepActions, TurnControl } from './agent-loop.ts'
+import type { FinishReason, LanguageModelUsage, ModelMessage, streamText, ToolSet, TypedToolCall } from 'ai'
 import type { ResponseMessage } from './messages.ts'
 import { AISDKError, APICallError } from 'ai'
 
 type Interruption = 'aborted' | 'request-failed'
+
+export type Generate<Tools extends ToolSet> = (
+  messages: ModelMessage[],
+  signal: AbortSignal,
+) => ReturnType<typeof streamText<Tools>>
 
 export type ModelRequestSummary = {
   inputCount: number
@@ -41,8 +45,9 @@ function collectAnsweredCallIds(modelMessages: ResponseMessage[]) {
 
 export async function requestModel<Tools extends ToolSet>(
   messages: ModelMessage[],
-  generate: StepActions<Tools>['generate'],
-  { signal, onText }: TurnControl,
+  generate: Generate<Tools>,
+  signal: AbortSignal,
+  onText: (delta: string) => void,
 ): Promise<{ modelResult: ModelRequestResult, pendingCalls: TypedToolCall<Tools>[] }> {
   const inputCount = messages.length
   let text = ''
@@ -86,7 +91,7 @@ export async function requestModel<Tools extends ToolSet>(
 
       if (part.type === 'text-delta') {
         text += part.text
-        onText?.(part.text)
+        onText(part.text)
       }
     }
 

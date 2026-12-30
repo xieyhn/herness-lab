@@ -3,20 +3,20 @@ import type { ModelRef } from '../agent/model-catalog.ts'
 import type { SessionStore } from '../agent/store.ts'
 import { modelRefSchema } from '../agent/model-catalog.ts'
 import { TurnConflictError } from '../agent/store.ts'
-import { loadTurnContext, readReadySessionModel } from './sqlite-history.ts'
+import { loadTurnContext, readReadySession } from './sqlite-history.ts'
 import { createSqliteTurnRecorder } from './sqlite-recorder.ts'
 
 export function openSqliteSession(db: DatabaseSync, id: string): SessionStore {
-  readReadySessionModel(db, id)
+  const { profileId } = readReadySession(db, id)
 
   const updateActivity = db.prepare(`
     UPDATE sessions
     SET last_activity_at = :at
-    WHERE id = :id AND last_activity_at < :at
+    WHERE id = :id AND profile_id = :profileId AND last_activity_at < :at
   `)
 
   async function recordActivity(at: string) {
-    updateActivity.run({ id, at })
+    updateActivity.run({ id, profileId, at })
   }
 
   async function setModel(model: ModelRef) {
@@ -25,26 +25,31 @@ export function openSqliteSession(db: DatabaseSync, id: string): SessionStore {
       UPDATE sessions
       SET model_provider = :provider, model_id = :modelId
       WHERE id = :id
+        AND profile_id = :profileId
         AND NOT EXISTS (
           SELECT 1 FROM turns WHERE session_id = :id AND reason IS NULL
         )
-    `).run({ id, provider, modelId })
+    `).run({ id, profileId, provider, modelId })
 
     if (result.changes === 1)
       return
 
-    if (!db.prepare('SELECT 1 FROM sessions WHERE id = ?').get(id))
+    const row = db.prepare('SELECT profile_id FROM sessions WHERE id = ?').get(id)
+    if (!row)
       throw new Error('会话不存在')
+    if (row.profile_id !== profileId)
+      throw new TurnConflictError('会话的 Profile 已变化，请重新打开会话后再试')
 
     throw new TurnConflictError('会话有未结束轮次，暂时不能切换模型')
   }
 
   return {
     id,
+    profileId,
     recordActivity,
     setModel,
-    loadTurnContext: () => loadTurnContext(db, id),
+    loadTurnContext: () => loadTurnContext(db, id, profileId),
     prepareTurn: (message, snapshot, lastTurnId) =>
-      createSqliteTurnRecorder(db, id, message, snapshot, lastTurnId),
+      createSqliteTurnRecorder(db, id, profileId, message, snapshot, lastTurnId),
   }
 }

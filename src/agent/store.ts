@@ -51,8 +51,11 @@ export interface TurnContext {
   lastTurnId: number | null
 }
 
+export const profileIdSchema = z.string().regex(/\S/u)
+
 export interface SessionStore {
   id: string
+  profileId: string
   recordActivity: (at: string) => Promise<void>
   setModel: (model: ModelRef) => Promise<void>
   loadTurnContext: () => Promise<TurnContext>
@@ -63,8 +66,9 @@ export interface SessionStore {
   ) => TurnRecorder
 }
 
-export interface SessionSummary {
+export interface SessionListItem {
   id: string
+  profileId: string
   title: string
   createdAt: string
   updatedAt: string
@@ -72,9 +76,9 @@ export interface SessionSummary {
 }
 
 export interface SessionCatalog {
-  create: (model: ModelRef) => Promise<string>
+  create: (model: ModelRef, profileId: string) => Promise<string>
   fork: (sourceId: string, turnId: number) => Promise<string>
-  list: () => Promise<SessionSummary[]>
+  list: () => Promise<SessionListItem[]>
   rename: (id: string, title: string) => Promise<void>
   getTurns: (id: string) => Promise<SavedTurn[]>
   open: (id: string) => Promise<SessionStore>
@@ -83,6 +87,7 @@ export interface SessionCatalog {
 const turnSnapshotSchema = z.object({
   model: modelRefSchema,
   instructions: z.string(),
+  toolNames: z.array(z.string().min(1)),
 })
 
 export type TurnSnapshot = z.infer<typeof turnSnapshotSchema>

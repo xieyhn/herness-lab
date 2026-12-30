@@ -18,9 +18,16 @@ interface TurnRequest {
 }
 
 export interface SessionDefinition {
-  getModelRef: (model: Model) => ModelRef
-  instructions: string
-  createAgentLoop: (snapshot: TurnSnapshot) => AgentLoop
+  resolveModel: (profileId: string, signal: AbortSignal, model?: Model) => Promise<ModelRef>
+
+  prepareRun: (request: {
+    profileId: string
+    model: ModelRef
+    signal: AbortSignal
+  }) => Promise<{
+    snapshot: TurnSnapshot
+    agentLoop: AgentLoop
+  }>
 }
 
 interface SessionDependencies {
@@ -30,6 +37,7 @@ interface SessionDependencies {
 }
 
 export function createSession({ definition, store, runtimeSignal }: SessionDependencies) {
+  const { id, profileId } = store
   const queue = new PQueue({ concurrency: 1 })
   let accepting = true
   let pendingModelChange: Promise<void> | undefined
@@ -42,12 +50,19 @@ export function createSession({ definition, store, runtimeSignal }: SessionDepen
 
   async function selectModel(model: Model) {
     ensureAccepting()
-    const change = queue.add(() => {
+
+    const change = queue.add(async () => {
       runtimeSignal.throwIfAborted()
-      return store.setModel(definition.getModelRef(model))
+
+      const ref = await definition.resolveModel(profileId, runtimeSignal, model)
+
+      runtimeSignal.throwIfAborted()
+
+      return store.setModel(ref)
     })
 
     pendingModelChange = change
+
     try {
       await change
     }
@@ -89,19 +104,27 @@ export function createSession({ definition, store, runtimeSignal }: SessionDepen
       inbox.activate(control.signal)
 
       const { model, history, lastTurnId } = await store.loadTurnContext()
-      runtimeSignal.throwIfAborted()
+      control.signal.throwIfAborted()
 
       const userMessage: UserModelMessage = { role: 'user', content: prompt }
       const inputMessages = buildHistory(history)
       inputMessages.push(userMessage)
 
-      const snapshot: TurnSnapshot = {
+      const { snapshot, agentLoop } = await definition.prepareRun({
+        profileId,
         model,
-        instructions: definition.instructions,
-      }
-      const agentLoop = definition.createAgentLoop(snapshot)
+        signal: control.signal,
+      })
+
+      control.signal.throwIfAborted()
+
       const { record, finish } = store.prepareTurn(userMessage, snapshot, lastTurnId)
-      const result = await agentLoop({ inputMessages, inbox, record }, control)
+      const result = await agentLoop({
+        ...control,
+        inputMessages,
+        inbox,
+        record,
+      })
 
       const unusedSupplementCount = inbox.close()
       await finish({
@@ -178,7 +201,8 @@ export function createSession({ definition, store, runtimeSignal }: SessionDepen
   }
 
   const session = {
-    id: store.id,
+    id,
+    profileId,
     startTurn,
     runTurn,
     selectModel,
