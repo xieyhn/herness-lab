@@ -13,10 +13,7 @@ export function initializeSqliteSchema(db: DatabaseSync) {
       last_activity_at TEXT NOT NULL DEFAULT (${nowUtc}),
       manual_title TEXT,
       model_provider TEXT NOT NULL CHECK (length(model_provider) > 0),
-      model_id TEXT NOT NULL CHECK (length(model_id) > 0),
-      instructions TEXT NOT NULL,
-      tool_names_json TEXT NOT NULL
-        CHECK (json_type(tool_names_json) = 'array')
+      model_id TEXT NOT NULL CHECK (length(model_id) > 0)
     ) STRICT;
 
     CREATE INDEX IF NOT EXISTS sessions_by_activity
@@ -44,9 +41,6 @@ export function initializeSqliteSchema(db: DatabaseSync) {
       model_provider TEXT NOT NULL CHECK (length(model_provider) > 0),
       model_id TEXT NOT NULL CHECK (length(model_id) > 0),
       instructions TEXT NOT NULL,
-
-      tool_names_json TEXT NOT NULL
-        CHECK (json_type(tool_names_json) = 'array'),
 
       reason TEXT CHECK (length(reason) > 0),
 

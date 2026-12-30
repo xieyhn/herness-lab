@@ -1,5 +1,6 @@
+import type { ModelRef } from './model-catalog.ts'
 import type { Session, SessionDefinition } from './session.ts'
-import type { SessionCatalog, StoredSessionConfig } from './store.ts'
+import type { SessionCatalog } from './store.ts'
 import { createSession } from './session.ts'
 
 interface SessionEntry {
@@ -89,8 +90,8 @@ export function createRuntime(
       await releaseEntry(id, entry)
   }
 
-  async function createAndOpenSession(config: StoredSessionConfig) {
-    const id = await runCatalogOperation(() => sessionCatalog.create(config))
+  async function createAndOpenSession(model: ModelRef) {
+    const id = await runCatalogOperation(() => sessionCatalog.create(model))
     return openSession(id)
   }
 

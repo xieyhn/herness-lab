@@ -1,6 +1,7 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import z from 'zod'
-import { historyTurnSchema, IncompleteTurnError, savedTurnSchema, storedSessionConfigSchema } from '../agent/store.ts'
+import { modelRefSchema } from '../agent/model-catalog.ts'
+import { historyTurnSchema, IncompleteTurnError, savedTurnSchema } from '../agent/store.ts'
 import { readTransaction } from './sqlite-transaction.ts'
 
 type Row = Record<string, SQLOutputValue>
@@ -32,10 +33,15 @@ function restoreMessages(messages: Row[], calls: Row[]) {
   return { supplements, modelMessages, localResults }
 }
 
-function stepDetails(step: Row) {
+function stepDetails(step: Row, calls: Row[]) {
   return {
     stepNo: step.step_no,
     inputCount: step.input_count,
+    localCalls: calls.map(call => ({
+      toolCallId: call.call_id,
+      toolName: call.tool_name,
+      outcome: call.status,
+    })),
     finishReason: step.finish_reason,
     interruption: step.interruption,
     httpStatus: step.http_status,
@@ -75,7 +81,7 @@ function readRows(db: DatabaseSync, id: string, mode: 'context' | 'details') {
   `).all(id)
 
   const calls = db.prepare(`
-    SELECT c.step_id, c.call_id, c.tool_name, c.output_json
+    SELECT c.step_id, c.call_id, c.tool_name, c.output_json${detailed ? ', c.status' : ''}
     FROM tool_calls c
     JOIN steps s ON s.id = c.step_id
     JOIN session_turns t ON t.id = s.turn_id
@@ -94,24 +100,24 @@ function groupHistory(rows: ReturnType<typeof readRows>) {
   return rows.turns.map(turn => ({
     turn,
     userMessage: decode(turn.user_message_json),
-    steps: (steps.get(turn.id) ?? []).map(step => ({
-      step,
-      messages: restoreMessages(messages.get(step.id) ?? [], calls.get(step.id) ?? []),
-    })),
+    steps: (steps.get(turn.id) ?? []).map((step) => {
+      const stepCalls = calls.get(step.id) ?? []
+      return {
+        step,
+        calls: stepCalls,
+        messages: restoreMessages(messages.get(step.id) ?? [], stepCalls),
+      }
+    }),
   }))
 }
 
-function configFields(row: Row) {
-  return {
-    model: { provider: row.model_provider, modelId: row.model_id },
-    instructions: row.instructions,
-    toolNames: decode(row.tool_names_json),
-  }
+function modelFields(row: Row) {
+  return { provider: row.model_provider, modelId: row.model_id }
 }
 
-export function readReadySessionConfig(db: DatabaseSync, sessionId: string) {
+export function readReadySessionModel(db: DatabaseSync, sessionId: string) {
   const row = db.prepare(`
-    SELECT s.model_provider, s.model_id, s.instructions, s.tool_names_json, t.turn_no, EXISTS (
+    SELECT s.model_provider, s.model_id, t.turn_no, EXISTS (
       SELECT 1
       FROM steps p
       JOIN tool_calls c ON c.step_id = p.id
@@ -135,12 +141,12 @@ export function readReadySessionConfig(db: DatabaseSync, sessionId: string) {
     )
   }
 
-  return storedSessionConfigSchema.parse(configFields(row))
+  return modelRefSchema.parse(modelFields(row))
 }
 
 export async function loadTurnContext(db: DatabaseSync, id: string) {
-  const { config, rows } = readTransaction(db, () => ({
-    config: readReadySessionConfig(db, id),
+  const { model, rows } = readTransaction(db, () => ({
+    model: readReadySessionModel(db, id),
     rows: readRows(db, id, 'context'),
   }))
 
@@ -151,7 +157,7 @@ export async function loadTurnContext(db: DatabaseSync, id: string) {
       steps: steps.map(item => item.messages),
     }))
 
-  return { config, history, lastTurnId: history.at(-1)?.id ?? null }
+  return { model, history, lastTurnId: history.at(-1)?.id ?? null }
 }
 
 export async function readSqliteTurns(db: DatabaseSync, id: string) {
@@ -167,12 +173,13 @@ export async function readSqliteTurns(db: DatabaseSync, id: string) {
     userMessage,
     ownerSessionId: turn.session_id,
     turnNo: turn.turn_no,
-    ...configFields(turn),
+    model: modelFields(turn),
+    instructions: turn.instructions,
     reason: turn.reason,
     text: turn.final_text,
     unusedSupplementCount: turn.unused_supplement_count,
-    steps: steps.map(({ step, messages }) => ({
-      ...stepDetails(step),
+    steps: steps.map(({ step, messages, calls }) => ({
+      ...stepDetails(step, calls),
       messages,
     })),
   }))

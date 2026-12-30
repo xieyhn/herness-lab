@@ -2,7 +2,7 @@ import type { ModelMessage, UserModelMessage } from 'ai'
 import type { AgentLoop, AgentLoopResult, TurnControl } from './agent-loop.ts'
 import type { TurnInbox } from './inbox.ts'
 import type { Model, ModelRef } from './model-catalog.ts'
-import type { HistoryTurn, SessionStore, StoredSessionConfig, TurnSnapshot } from './store.ts'
+import type { HistoryTurn, SessionStore, TurnSnapshot } from './store.ts'
 import PQueue from 'p-queue'
 import { createTurnInbox } from './inbox.ts'
 
@@ -19,7 +19,8 @@ interface TurnRequest {
 
 export interface SessionDefinition {
   getModelRef: (model: Model) => ModelRef
-  createAgentLoop: (config: StoredSessionConfig) => AgentLoop
+  instructions: string
+  createAgentLoop: (snapshot: TurnSnapshot) => AgentLoop
 }
 
 interface SessionDependencies {
@@ -87,15 +88,19 @@ export function createSession({ definition, store, runtimeSignal }: SessionDepen
       const control = prepareTurnControl(options)
       inbox.activate(control.signal)
 
-      const { config, history, lastTurnId } = await store.loadTurnContext()
+      const { model, history, lastTurnId } = await store.loadTurnContext()
       runtimeSignal.throwIfAborted()
 
       const userMessage: UserModelMessage = { role: 'user', content: prompt }
       const inputMessages = buildHistory(history)
       inputMessages.push(userMessage)
 
-      const agentLoop = definition.createAgentLoop(config)
-      const { record, finish } = store.prepareTurn(userMessage, config, lastTurnId)
+      const snapshot: TurnSnapshot = {
+        model,
+        instructions: definition.instructions,
+      }
+      const agentLoop = definition.createAgentLoop(snapshot)
+      const { record, finish } = store.prepareTurn(userMessage, snapshot, lastTurnId)
       const result = await agentLoop({ inputMessages, inbox, record }, control)
 
       const unusedSupplementCount = inbox.close()
@@ -107,7 +112,7 @@ export function createSession({ definition, store, runtimeSignal }: SessionDepen
 
       return {
         ...result,
-        ...config,
+        ...snapshot,
         userMessage,
         unusedSupplementCount,
       }

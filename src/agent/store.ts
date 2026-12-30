@@ -19,12 +19,14 @@ export interface ModelEnd {
   calls: ToolCallPart[]
 }
 
+const toolOutcomeSchema = z.enum(['returned', 'skipped'])
+
 export type ToolProgress
   = | { type: 'tool-start', toolCallId: string }
     | {
       type: 'tool-end'
       toolCallId: string
-      outcome: 'returned' | 'skipped'
+      outcome: z.infer<typeof toolOutcomeSchema>
       output: ToolResultPart['output']
     }
 
@@ -44,7 +46,7 @@ export interface TurnRecorder {
 }
 
 export interface TurnContext {
-  config: StoredSessionConfig
+  model: ModelRef
   history: HistoryTurn[]
   lastTurnId: number | null
 }
@@ -70,7 +72,7 @@ export interface SessionSummary {
 }
 
 export interface SessionCatalog {
-  create: (config: StoredSessionConfig) => Promise<string>
+  create: (model: ModelRef) => Promise<string>
   fork: (sourceId: string, turnId: number) => Promise<string>
   list: () => Promise<SessionSummary[]>
   rename: (id: string, title: string) => Promise<void>
@@ -78,14 +80,12 @@ export interface SessionCatalog {
   open: (id: string) => Promise<SessionStore>
 }
 
-export const storedSessionConfigSchema = z.object({
+const turnSnapshotSchema = z.object({
   model: modelRefSchema,
   instructions: z.string(),
-  toolNames: z.array(z.string().min(1)),
 })
 
-export type StoredSessionConfig = z.infer<typeof storedSessionConfigSchema>
-export type TurnSnapshot = StoredSessionConfig
+export type TurnSnapshot = z.infer<typeof turnSnapshotSchema>
 
 const count = z.int().nonnegative()
 
@@ -113,6 +113,11 @@ const savedStepSchema = z.object({
   stepNo: z.int().positive(),
   inputCount: count,
   messages: stepMessages,
+  localCalls: z.array(z.object({
+    toolCallId: z.string(),
+    toolName: z.string(),
+    outcome: toolOutcomeSchema,
+  })),
   finishReason: z.string().nullable(),
   interruption: z.enum(['aborted', 'request-failed']).nullable(),
   httpStatus: z.int().nullable(),
@@ -129,7 +134,7 @@ const savedStepSchema = z.object({
 }))
 
 export const savedTurnSchema = historyTurnSchema.extend({
-  ...storedSessionConfigSchema.shape,
+  ...turnSnapshotSchema.shape,
   ownerSessionId: z.string().min(1),
   turnNo: z.int().positive(),
   unusedSupplementCount: count,

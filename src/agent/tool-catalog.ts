@@ -15,51 +15,66 @@ export function defineTool<Input>({
   execute,
 }: ToolDefinition<Input>) {
   return {
-    description: { description, inputSchema },
+    declaration: { description, inputSchema },
 
-    async execute(input: unknown): Promise<ToolOutput> {
+    prepare(input: unknown) {
       const result = inputSchema.safeParse(input)
 
       if (!result.success)
-        return { type: 'error-text', value: '工具参数无效' }
+        return
 
-      return execute(result.data)
+      return {
+        input: result.data,
+        execute: () => execute(result.data),
+      }
     },
   }
 }
 
-export type ToolCatalog = Record<string, ReturnType<typeof defineTool>>
-
-export function resolveTools(catalog: ToolCatalog, names: string[]) {
-  return new Map(
-    names.map((name) => {
-      const tool = catalog[name]
-
-      if (!Object.hasOwn(catalog, name) || !tool)
-        throw new Error(`工具「${name}」不可用`)
-
-      return [name, tool] as const
-    }),
-  )
-}
+export type ToolDefinitions = Record<string, ReturnType<typeof defineTool>>
 
 type ToolInvocation = Pick<ToolCallPart, 'toolName' | 'input'>
 
-export function selectTools(catalog: ToolCatalog, names: string[]) {
-  const selected = resolveTools(catalog, names)
+export type AuthorizeTool = (call: ToolInvocation) => boolean
+
+export function createToolCatalog(
+  tools: ToolDefinitions,
+  authorize: AuthorizeTool,
+) {
+  const registered = new Map(Object.entries(tools))
 
   const modelTools = Object.fromEntries(
-    Array.from(selected, ([name, tool]) => [name, tool.description] as const),
+    Array.from(registered, ([name, tool]) => [name, tool.declaration] as const),
   )
 
-  async function executeTool({ toolName, input }: ToolInvocation): Promise<ToolOutput> {
-    const tool = selected.get(toolName)
+  function prepareTool({ input, toolName }: ToolInvocation) {
+    const tool = registered.get(toolName)
 
-    if (!tool || catalog[toolName] !== tool)
-      return { type: 'error-text', value: '该工具不可用或已变更' }
+    if (!tool)
+      return { reason: '工具未注册' }
 
-    return tool.execute(input)
+    const prepared = tool.prepare(input)
+
+    if (!prepared)
+      return { reason: '工具参数无效' }
+
+    const canExecute = () => {
+      try {
+        return authorize({ toolName, input: prepared.input }) === true
+      }
+      catch {
+        process.emitWarning('工具授权检查失败，本次调用已拒绝')
+        return false
+      }
+    }
+
+    return {
+      canExecute,
+      execute: prepared.execute,
+    }
   }
 
-  return { modelTools, executeTool }
+  return { modelTools, prepareTool }
 }
+
+export type PrepareTool = ReturnType<typeof createToolCatalog>['prepareTool']

@@ -8,39 +8,28 @@ import { createPackageTools } from './tools/package-json.ts'
 async function main() {
   mkdirSync('.harness-lab', { recursive: true })
 
-  using db = new DatabaseSync('.harness-lab/ordered-sessions.sqlite')
+  using db = new DatabaseSync('.harness-lab/harness.sqlite')
 
   const harness = createHarness({
     sessionCatalog: createSqliteSessionCatalog(db),
     models: [flash],
-    agent: {
-      model: flash,
-      instructions: '先调用可用工具核实项目配置，再回答。',
-      tools: createPackageTools(process.cwd()),
-      defaultToolNames: ['read_dependencies', 'check_package_script'],
-    },
+    defaultModel: flash,
+    instructions: '逐项调用对应工具核实。遇到拒绝就报告无法核实，不要重试或猜测。',
+    tools: createPackageTools(process.cwd()),
+    authorizeTool: ({ toolName }) => toolName === 'read_package_manager',
   })
 
   try {
-    const session = await harness.createSession({
-      toolNames: ['read_package_manager'],
-    })
+    const session = await harness.createSession()
 
     const answer = await session.runTurn(
-      '这个项目声明使用哪个包管理器和版本？',
+      '请先用 read_package_manager 查询包管理器和版本，再用 check_package_script 检查 lint 脚本。',
     )
 
-    const used = answer.steps.some(step =>
-      step.outputMessages.some(message =>
-        message.role === 'tool' && message.content.some(part =>
-          part.type === 'tool-result'
-          && part.toolName === 'read_package_manager'
-          && part.output.type === 'json',
-        ),
-      ),
-    )
+    const [turn] = await harness.getTurns(session.id)
 
-    console.log('收到包管理器工具结果', used)
+    console.table(turn?.steps.flatMap(step => step.localCalls) ?? [])
+
     console.log(answer.reason, answer.text)
   }
   finally {
@@ -53,6 +42,6 @@ main().catch((error: unknown) => {
     ? error.name
     : 'UnknownError'
 
-  console.error('项目配置查询失败', kind)
+  console.error('运行失败', kind)
   process.exitCode = 1
 })

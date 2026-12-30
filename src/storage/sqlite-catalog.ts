@@ -1,8 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { SessionCatalog, StoredSessionConfig } from '../agent/store.ts'
+import type { ModelRef } from '../agent/model-catalog.ts'
+import type { SessionCatalog } from '../agent/store.ts'
 import { randomUUID } from 'node:crypto'
 import z from 'zod'
-import { automaticTitle, storedSessionConfigSchema } from '../agent/store.ts'
+import { modelRefSchema } from '../agent/model-catalog.ts'
+import { automaticTitle } from '../agent/store.ts'
 import { readSqliteTurns } from './sqlite-history.ts'
 import { initializeSqliteSchema } from './sqlite-schema.ts'
 import { openSqliteSession } from './sqlite-session.ts'
@@ -14,8 +16,8 @@ export function createSqliteSessionCatalog(db: DatabaseSync): SessionCatalog {
   initializeSqliteSchema(db)
 
   const insert = db.prepare(`
-    INSERT INTO sessions(id, model_provider, model_id, instructions, tool_names_json)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO sessions(id, model_provider, model_id)
+    VALUES (?, ?, ?)
   `)
 
   const updateTitle = db.prepare(`
@@ -46,19 +48,8 @@ export function createSqliteSessionCatalog(db: DatabaseSync): SessionCatalog {
   `)
 
   const createBranch = db.prepare(`
-    INSERT INTO sessions (
-      id,
-      model_provider,
-      model_id,
-      instructions,
-      tool_names_json
-    )
-    SELECT
-      ?,
-      model_provider,
-      model_id,
-      instructions,
-      tool_names_json
+    INSERT INTO sessions(id, model_provider, model_id)
+    SELECT ?, model_provider, model_id
     FROM session_turns
     WHERE visible_session_id = ?
       AND id = ?
@@ -77,11 +68,11 @@ export function createSqliteSessionCatalog(db: DatabaseSync): SessionCatalog {
       AND reason IS NOT NULL
   `)
 
-  async function create(config: StoredSessionConfig) {
-    const { model, instructions, toolNames } = storedSessionConfigSchema.parse(config)
+  async function create(model: ModelRef) {
+    const { provider, modelId } = modelRefSchema.parse(model)
     const id = randomUUID()
 
-    insert.run(id, model.provider, model.modelId, instructions, JSON.stringify(toolNames))
+    insert.run(id, provider, modelId)
 
     return id
   }

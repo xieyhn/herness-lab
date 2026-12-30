@@ -3,11 +3,11 @@ import type { ModelRef } from '../agent/model-catalog.ts'
 import type { SessionStore } from '../agent/store.ts'
 import { modelRefSchema } from '../agent/model-catalog.ts'
 import { TurnConflictError } from '../agent/store.ts'
-import { loadTurnContext, readReadySessionConfig } from './sqlite-history.ts'
+import { loadTurnContext, readReadySessionModel } from './sqlite-history.ts'
 import { createSqliteTurnRecorder } from './sqlite-recorder.ts'
 
 export function openSqliteSession(db: DatabaseSync, id: string): SessionStore {
-  readReadySessionConfig(db, id)
+  readReadySessionModel(db, id)
 
   const updateActivity = db.prepare(`
     UPDATE sessions
