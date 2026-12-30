@@ -1,7 +1,7 @@
 import type { Turn } from '../src/agent/session.ts'
 import type { Profile } from '../src/harness.ts'
 import type { Shop } from '../src/tools/orders.ts'
-import type { Project } from '../src/tools/package-json.ts'
+import type { ProjectWorkspace } from '../src/workspace.ts'
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -9,8 +9,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { assert, expect, it } from 'vitest'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
+import { fileTools } from '../src/tools/files.ts'
 import { orderTools } from '../src/tools/orders.ts'
-import { packageTools } from '../src/tools/package-json.ts'
+import { openWorkspace } from '../src/workspace.ts'
 import { toolModel } from './model.ts'
 
 function result(turn: Turn) {
@@ -31,8 +32,11 @@ it('并发会话读取各自的项目目录', async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'projects-'))
   using db = new DatabaseSync(':memory:')
 
-  const model = toolModel('read_package_manager')
-  const paths = new Map<string, string>()
+  const model = toolModel('read_file', {
+    path: 'package.json',
+  })
+
+  const projects = new Map<string, ProjectWorkspace>()
 
   for (const id of ['a', 'b']) {
     const cwd = join(root.path, id)
@@ -44,24 +48,26 @@ it('并发会话读取各自的项目目录', async () => {
       JSON.stringify({ packageManager: id }),
     )
 
-    paths.set(id, cwd)
+    projects.set(id, await openWorkspace(cwd))
   }
 
   const h = createHarness({
     sessionCatalog: createSqliteSessionCatalog(db),
     models: [model],
-    tools: packageTools,
+    tools: fileTools,
 
-    async resolveProfile(id: string): Promise<Profile<keyof typeof packageTools, Project>> {
-      const cwd = paths.get(id)
+    async resolveProfile(
+      id: string,
+    ): Promise<Profile<keyof typeof fileTools, ProjectWorkspace>> {
+      const resource = projects.get(id)
 
-      if (!cwd)
+      if (!resource)
         throw new Error('项目不可用')
 
       return {
-        resource: { cwd },
+        resource,
         instructions: '查项目',
-        tools: ['read_package_manager'],
+        tools: ['read_file'],
         defaultModel: model,
       }
     },
@@ -76,9 +82,13 @@ it('并发会话读取各自的项目目录', async () => {
       b.runTurn('查'),
     ])
 
-    expect(turns.map(result)).toEqual([
-      { packageManager: 'a' },
-      { packageManager: 'b' },
+    expect(turns.map(result)).toMatchObject([
+      {
+        text: expect.stringContaining('"packageManager":"a"'),
+      },
+      {
+        text: expect.stringContaining('"packageManager":"b"'),
+      },
     ])
 
     const marker = basename(root.path)
@@ -90,14 +100,15 @@ it('并发会话读取各自的项目目录', async () => {
     ).not.toContain(marker)
 
     const input = {
-      cwd: paths.get('b'),
+      path: 'package.json',
+      cwd: join(root.path, 'b'),
     }
 
     expect(
-      packageTools.read_package_manager.inputSchema.safeParse(input).success,
+      fileTools.read_file.inputSchema.safeParse(input).success,
     ).toBe(false)
 
-    paths.delete('a')
+    projects.delete('a')
 
     await expect(
       a.runTurn('再查'),

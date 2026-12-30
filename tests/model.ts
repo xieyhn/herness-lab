@@ -12,20 +12,27 @@ interface ModelCall {
 }
 
 export function batchModel(requests: ModelCall[], duplicateId = false) {
+  return scriptedModel(prompt => prompt.at(-1)?.role === 'tool'
+    ? []
+    : requests, duplicateId)
+}
+
+type Prompt = MockLanguageModelV4['doStreamCalls'][number]['prompt']
+
+export function scriptedModel(select: (prompt: Prompt) => ModelCall[], duplicateId = false) {
   let sequence = 0
   return new MockLanguageModelV4({
     async doStream({ prompt }) {
-      const done = prompt.at(-1)?.role === 'tool'
+      const requests = select(prompt)
+      const done = requests.length === 0
       const reason = done ? 'stop' : 'tool-calls'
 
-      const calls = done
-        ? []
-        : requests.map(({ toolName, input }) => ({
-            type: 'tool-call' as const,
-            toolCallId: `call-${++sequence}`,
-            toolName,
-            input: JSON.stringify(input),
-          }))
+      const calls = requests.map(({ toolName, input }) => ({
+        type: 'tool-call' as const,
+        toolCallId: `call-${++sequence}`,
+        toolName,
+        input: JSON.stringify(input),
+      }))
 
       if (duplicateId && calls[0])
         calls.push(calls[0])

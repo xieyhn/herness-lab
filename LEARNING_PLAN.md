@@ -5,8 +5,8 @@
 ## 当前进度
 
 - [x] **环境初始化**　旧版已封存，保留 TypeScript、Antfu ESLint、VS Code、pnpm 和本地环境变量配置。已安装 `ai`、`@ai-sdk/deepseek`、`p-queue`、`zod` 和 `vitest`。当前入口为 [src/index.ts](./src/index.ts)。
-- **下一课**　第三阶段 3.5「受限读取与搜索」。在授权项目内定位文件、搜索内容并按需读取，限制返回量，验证被拒绝或没有结果时模型如何调整。
-- **近期验收**　前两阶段和第三阶段 3.1 至 3.4 已完成，当前共 15 / 52 节主课。`pnpm typecheck`、`pnpm lint` 和 `git diff --check` 通过。移除进程中的 `DEEPSEEK_API_KEY` 后，Vitest 三个测试文件的 16 个用例全部通过。`pnpm start` 通过 DeepSeek Flash 查询两笔虚构订单，第一步发起两个本地调用，第二步汇总结果，共 2 次模型请求，使用 870 Token。
+- **下一课**　第三阶段 3.6「工具授权与人工审批」。在工具执行前判断直接执行、拒绝或等待审批，保存审批决定并验证重启恢复。
+- **近期验收**　前两阶段和第三阶段 3.1 至 3.5 已完成，当前共 16 / 52 节主课。`pnpm typecheck`、`pnpm lint` 和 `git diff --check` 通过。移除进程中的 `DEEPSEEK_API_KEY` 后，Vitest 四个测试文件的 20 个用例全部通过。`pnpm start` 通过 DeepSeek Flash 查询虚构项目中的旧常量名，搜索无命中后找到并读取 `src/limits.ts`，核实第 2 行的并发数为 4。共 4 次模型请求，使用 3,442 Token。
 - **会话职责**　[Harness](./src/harness.ts) 提供会话管理和历史查询入口。[Runtime](./src/agent/runtime.ts) 在 `openSession` 中复用同一 ID 的打开请求，负责回收实例并跟踪独立的会话目录读写。每个 [Session](./src/agent/session.ts) 在内部创建 `new PQueue({ concurrency: 1 })`，串行执行 Turn 和模型切换。不同会话可并发工作。
 - **模型与工具**　[模型装配](./src/models.ts) 提供 Flash 和 Pro 实例，[模型目录](./src/agent/model-catalog.ts) 按 `provider` 和 `modelId` 查找实例。[Harness](./src/harness.ts) 在创建会话和切换模型时解析 Profile，校验模型与工具，只保存选定的模型引用和会话归属。只有新建会话未指定模型时才采用默认值。每轮出队时重新解析 Profile，检查已选模型，组装本轮工具和快照。真实跨供应商兼容性留到第八阶段验收。
 
@@ -84,17 +84,17 @@
 
 从读取两个不同项目的依赖，逐步扩展到经批准的实际变更。执行有副作用的操作前先落实授权。
 
-- [x] **1. 工具定义与注册（上）**　[工具目录](./src/agent/tool-catalog.ts) 的 `defineTool` 将描述、参数 Schema 和执行函数定义在一起。`createToolCatalog` 为每个工具保存一份声明和本地执行函数。`validateTools` 检查名称与注册情况。`selectTools` 按同一份名单生成 SDK 声明 `modelTools` 和本地查找函数 `getTool`。[项目工具](./src/tools/package-json.ts) 共用清单读取逻辑。新增 `read_package_manager` 无需修改调度器。
+- [x] **1. 工具定义与注册（上）**　[工具目录](./src/agent/tool-catalog.ts) 的 `defineTool` 将描述、参数 Schema 和执行函数定义在一起。`createToolCatalog` 为每个工具保存一份声明和本地执行函数。`validateTools` 检查名称与注册情况。`selectTools` 按同一份名单生成 SDK 声明 `modelTools` 和本地查找函数 `getTool`。[文件工具](./src/tools/files.ts)与[订单工具](./src/tools/orders.ts)共用同一套注册方式，新增工具无需修改调度器。
 - [x] **1. 统一工具目录与本地调度（下）**　同一个 Harness 只装配一次工具目录。SDK 解析模型调用，运行时负责查找、调度和回传本地执行结果。
   - [x] **存储调整**　会话不存指令和工具列表。保留每轮的实际配置及各步的调用、输入、执行状态和结果。分支沿用分支点模型，继承历史按原轮次读取。
   - [x] **运行时与应用装配**　持久化和执行循环共用同一份轮次快照。`createSession` 接收未注册的模型时拒绝创建会话。Profile 更新后，原会话与分支的新轮次使用最新指令和工具范围，历史记录保持原样。
   - [x] **调用与验收**　[工具调度器](./src/agent/tools.ts) 在写入 `started` 前和写入成功后分别检查取消状态。写入失败时不执行工具。未执行的调用记为 `skipped`，执行函数返回业务错误时记为 `returned`。SDK 或供应商已处理的调用不重复调度。
   - [x] **参数与异常响应**　SDK 按声明解析参数一次，工具使用已记录的参数。同一步内出现重复调用 ID 时，保留正文和用量，以 `request-failed` 结束本轮，不执行本步的本地工具。后续轮次仍可正常开始。
 - [x] **2. 动态解析 Profile（上）**　创建会话时保存 `profileId` 和初始模型。每轮出队后调用一次 `resolveProfile`，整轮共用同一份指令、模型和工具集合。已验证同轮稳定、下轮更新、名单外工具不执行、分支与重开保留归属，以及停用后仍可读取历史。
-- [x] **2. 泛型业务上下文与工具执行（下）**　宿主按 `profileId` 提供业务资源。[Harness](./src/harness.ts) 在轮次出队后将资源、会话 ID、`profileId` 和取消信号交给[工具目录](./src/agent/tool-catalog.ts)，绑定到本轮执行函数。并发会话分别读取各自的[项目配置](./src/tools/package-json.ts)或查询不同店铺的[同号订单](./src/tools/orders.ts)。重开和分支保留归属。宿主撤销资源映射后，新轮次在模型请求前被拒绝，历史仍可读取。
+- [x] **2. 泛型业务上下文与工具执行（下）**　宿主按 `profileId` 提供业务资源。[Harness](./src/harness.ts) 在轮次出队后将资源、会话 ID、`profileId` 和取消信号交给[工具目录](./src/agent/tool-catalog.ts)，绑定到本轮执行函数。并发会话分别读取各自的[工作区](./src/workspace.ts)中的项目配置或查询不同店铺的[同号订单](./src/tools/orders.ts)。重开和分支保留归属。宿主撤销资源映射后，新轮次在模型请求前被拒绝，历史仍可读取。
 - [x] **3. 运行时自动化回归测试**　`pnpm test` 使用[模拟模型](./tests/model.ts)和隔离的 SQLite 数据库运行 Vitest。[工具调度用例](./tests/tools.test.ts)覆盖参数只转换一次、重复 ID、名单外工具、取消和写入失败，核对实际调用、记录和后续模型输入。[资源与恢复用例](./tests/resources.test.ts)覆盖 Profile 更新与失效、项目和订单隔离、重开与分支。
 - [x] **4. 工具分组与并发执行**　[工具目录](./src/agent/tool-catalog.ts)默认采用 `exclusive`。[执行模块](./src/agent/tools.ts)在每个 Step 内按调用顺序合并连续的 `parallel` 工具，每个独占调用单独成组。组间串行，组内用 PQueue 按 `maxConcurrentTools` 限流，默认每个 Session 最多并发 4 个工具，不同 Session 独立执行。[并发测试](./tests/concurrency.test.ts)验证组内补位、独占顺序、会话隔离、排队取消、保存失败后的收尾，以及结果按原顺序回传和恢复。
-- [ ] **5. 受限读取与搜索**　定位文件并查找内容，约束授权范围和输出大小。遇到拒绝或无结果时让模型调整后续行动。
+- [x] **5. 受限读取与搜索**　宿主按 Profile 提供[工作区](./src/workspace.ts)，负责枚举可访问的相对路径和逐行读取。[文件工具](./src/tools/files.ts)用 `find_files` 匹配路径、`search_text` 搜索字面量、`read_file` 按行读取。每次返回的文本最多 16 KiB，`count` 表示返回的条目数，`clipped` 表示是否触发文本截断。[工作区测试](./tests/workspace.test.ts)覆盖访问范围、取消、输出限制和模型收到拒绝后在同轮改查可用文件。
 - [ ] **6. 工具授权与人工审批**　对本轮可用工具的具体调用，按身份、资源和参数决定直接执行、拒绝或等待人工审批。`pendingCalls` 仅表示尚待调度的调用。持久化审批请求、决定和对应调用，重启后能找回待审批项。等待时不持有事务，不写入 `started`。批准后复核权限和取消状态，拒绝、撤权或仍在等待时均不触发 `execute`。
 - [ ] **7. 副作用、幂等与中断恢复**　在首次修改真实文件前，用模拟订单变更演练写入生效但结果尚未入库时的中断。使用稳定的业务操作标识查询外部结果，区分已生效、确定未生效和仍未知。确认结果后能结束未完成轮次并继续会话。重复提交不得重复变更，结果未知时保持暂停，不自动重放。
 - [ ] **8. 文件修改与核对**　先读后改，检查预期版本，避免覆盖其他改动。核对文件实际差异与用户授权的范围，验证写入后中断不会重复修改。
