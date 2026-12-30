@@ -16,14 +16,21 @@ interface LocalTool<Input> {
 
 interface ToolDeclaration<Input> {
   description: string
-  inputSchema: z.ZodType<Input>
+  inputSchema: z.core.$ZodType<Input>
 }
 
 type ToolDefinition<Input, Resource> = ToolDeclaration<Input> & {
   execute: (input: Input, context: ToolContext<Resource>) => Promise<ToolOutput>
 }
 
-export function defineTool<Input, Resource>(tool: ToolDefinition<Input, Resource>) {
+export function defineTool<
+  Schema extends z.core.$ZodType,
+  Resource,
+>(tool: {
+  description: string
+  inputSchema: Schema
+  execute: ToolDefinition<z.output<Schema>, Resource>['execute']
+}) {
   return tool
 }
 

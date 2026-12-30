@@ -30,7 +30,7 @@ export function createHarness<Inputs extends Record<string, unknown>, Resource>(
   tools,
   resolveProfile,
   maxSteps = 3,
-}: HarnessOptions<Inputs, Resource>) {
+}: HarnessOptions<Inputs, Resource>): ReturnType<typeof createRuntime> {
   const modelCatalog = createModelCatalog(models)
   const { validateTools, selectTools } = createToolCatalog(tools)
 

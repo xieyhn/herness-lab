@@ -1,0 +1,51 @@
+import { convertArrayToReadableStream, MockLanguageModelV4 } from 'ai/test'
+
+export function toolModel(toolName: string, input: object = {}, duplicateId = false) {
+  let sequence = 0
+
+  return new MockLanguageModelV4({
+    async doStream({ prompt }) {
+      const done = prompt.at(-1)?.role === 'tool'
+      const reason = done ? 'stop' : 'tool-calls'
+
+      const call = {
+        type: 'tool-call' as const,
+        toolCallId: `call-${++sequence}`,
+        toolName,
+        input: JSON.stringify(input),
+      }
+
+      const calls = duplicateId
+        ? [call, call]
+        : [call]
+
+      const parts = done
+        ? [
+            { type: 'text-start' as const, id: 't' },
+            { type: 'text-delta' as const, id: 't', delta: 'OK' },
+            { type: 'text-end' as const, id: 't' },
+          ]
+        : calls
+
+      return {
+        stream: convertArrayToReadableStream([
+          { type: 'stream-start', warnings: [] },
+          ...parts,
+          {
+            type: 'finish',
+            finishReason: { unified: reason, raw: reason },
+            usage: {
+              inputTokens: {
+                total: 1,
+                noCache: 1,
+                cacheRead: 0,
+                cacheWrite: 0,
+              },
+              outputTokens: { total: 1, text: 1, reasoning: 0 },
+            },
+          },
+        ]),
+      }
+    },
+  })
+}
