@@ -1,7 +1,9 @@
-import type { StaticToolCall, ToolResultPart } from 'ai'
+import type { JSONValue } from 'ai'
+import type { ToolOutput } from '../agent/tool-catalog.ts'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import z from 'zod'
+import { defineTool } from '../agent/tool-catalog.ts'
 
 const stringMap = z.record(z.string(), z.string()).default({})
 
@@ -14,60 +16,62 @@ const scriptSection = z.object({
   scripts: stringMap,
 })
 
-export const packageTools = {
-  read_dependencies: {
-    description: '读取当前项目 package.json 中指定分组的依赖及版本声明。',
-    inputSchema: z.strictObject({
-      section: dependencySections.keyof(),
-    }),
-  },
+const managerSection = z.object({
+  packageManager: z.string().optional(),
+})
 
-  check_package_script: {
-    description: '检查 package.json 是否声明了指定名称的脚本，不执行脚本。',
-    inputSchema: z.strictObject({
-      name: z.string().trim().min(1),
-    }),
-  },
-}
+export function createPackageTools(cwd: string) {
+  async function queryPackage(
+    select: (manifest: unknown) => JSONValue,
+  ): Promise<ToolOutput> {
+    try {
+      const source = await readFile(join(cwd, 'package.json'), 'utf-8')
+      const manifest: unknown = JSON.parse(source)
 
-type PackageToolCall = StaticToolCall<typeof packageTools>
+      const value = select(manifest)
 
-function queryPackage(manifest: unknown, call: PackageToolCall) {
-  switch (call.toolName) {
-    case 'read_dependencies': {
-      const { section } = call.input
-      const packages = dependencySections.parse(manifest)[section]
-
-      return { section, packages }
+      return { type: 'json', value }
     }
-
-    case 'check_package_script': {
-      const { name } = call.input
-      const { scripts } = scriptSection.parse(manifest)
-      const exists = Object.hasOwn(scripts, name)
-
-      return { name, exists }
+    catch {
+      return {
+        type: 'error-json',
+        value: {
+          code: 'package-query-failed',
+          message: '无法读取或解析项目配置',
+        },
+      }
     }
   }
-}
 
-export async function executePackageTool(cwd: string, call: PackageToolCall): Promise<ToolResultPart['output']> {
-  try {
-    const source = await readFile(join(cwd, 'package.json'), 'utf-8')
-    const manifest: unknown = JSON.parse(source)
+  return {
+    read_dependencies: defineTool({
+      description: '读取指定分组的依赖及版本声明。',
+      inputSchema: z.strictObject({
+        section: dependencySections.keyof(),
+      }),
+      execute: ({ section }) => queryPackage(manifest => ({
+        section,
+        packages: dependencySections.parse(manifest)[section],
+      })),
+    }),
 
-    return {
-      type: 'json',
-      value: queryPackage(manifest, call),
-    }
-  }
-  catch {
-    return {
-      type: 'error-json',
-      value: {
-        code: 'package-query-failed',
-        message: `无法读取 package.json 或解析所需字段。`,
-      },
-    }
+    check_package_script: defineTool({
+      description: '检查脚本是否存在，不执行脚本。',
+      inputSchema: z.strictObject({
+        name: z.string().trim().min(1),
+      }),
+      execute: ({ name }) => queryPackage(manifest => ({
+        name,
+        exists: Object.hasOwn(scriptSection.parse(manifest).scripts, name),
+      })),
+    }),
+
+    read_package_manager: defineTool({
+      description: '读取 package.json 中声明的包管理器和版本。',
+      inputSchema: z.strictObject({}),
+      execute: () => queryPackage(manifest => ({
+        packageManager: managerSection.parse(manifest).packageManager ?? null,
+      })),
+    }),
   }
 }

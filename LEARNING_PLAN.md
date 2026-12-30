@@ -5,10 +5,10 @@
 ## 当前进度
 
 - [x] **环境初始化**　旧版已封存，保留 TypeScript、Antfu ESLint、VS Code、pnpm 和本地环境变量配置。已安装 `ai`、`@ai-sdk/deepseek`、`p-queue`、`zod`。当前入口为 [src/index.ts](./src/index.ts)。
-- **下一课**　第三阶段 3.1「Agent 定义与工具目录」。先让新增工具只需定义和注册，再把每一步的可见范围和执行前的授权检查分开。
-- **近期验收**　第二阶段已完成。`pnpm typecheck`、`pnpm lint` 和 `git diff --check` 通过。学习者已运行分支示例。复查时在数据库副本中确认继承与自有轮次归属，外键与完整性检查通过。隔离环境使用模拟模型响应验证了跨进程续聊、从分支再次创建分支、越界分支点拒绝、继承写入失败回滚、主键逆序、并发写入冲突和活跃时间更新。复查未调用真实模型。
-- **会话职责**　[项目 Harness](./src/project-harness.ts) 提供会话管理和历史查询入口。[Runtime](./src/agent/runtime.ts) 在 `openSession` 中复用同一 ID 的打开请求，负责回收实例并跟踪独立的会话目录读写。每个 [Session](./src/agent/session.ts) 在内部创建 `new PQueue({ concurrency: 1 })`，串行执行 Turn 和模型切换。不同会话可并发工作。
-- **模型与业务**　[模型装配](./src/models.ts) 导出带有供应商设置的 Flash 和 Pro 实例。Harness 在内部建立[模型目录](./src/agent/model-catalog.ts)，按 `provider` 和 `modelId` 两个字段查找实例，同一组合只能注册一次。Session 在轮次开始时读取配置并用作本轮快照，[Harness](./src/project-harness.ts) 通过 `createAgentLoop(config)` 为本轮装配模型和工具。真实跨供应商兼容性留到第八阶段验收。原来的 SDK 单次调用练习已跳过，不计为完成。
+- **下一课**　第三阶段 3.1（下）「每步工具选择与执行前授权」。在同一轮对话中缩小可见范围，处理权限撤销和同名工具替换，区分跳过调用与工具实际返回错误。
+- **近期验收**　第二阶段和 3.1（上）已完成。`pnpm typecheck`、`pnpm lint` 和 `git diff --check` 通过。隔离副本使用模拟模型响应和实际的项目清单验证了三个只读工具。限定会话后，SDK 请求只包含 `read_package_manager`，工具读取到 `pnpm@11.7.0`。已核对未选中、参数错误、工具移除和同名替换的拒绝路径。模拟 SQLite 拒绝写入 `started` 时，工具执行次数为零。复查未调用真实模型。
+- **会话职责**　[Harness](./src/harness.ts) 提供会话管理和历史查询入口。[Runtime](./src/agent/runtime.ts) 在 `openSession` 中复用同一 ID 的打开请求，负责回收实例并跟踪独立的会话目录读写。每个 [Session](./src/agent/session.ts) 在内部创建 `new PQueue({ concurrency: 1 })`，串行执行 Turn 和模型切换。不同会话可并发工作。
+- **模型与业务**　[模型装配](./src/models.ts) 导出带有供应商设置的 Flash 和 Pro 实例。[Harness](./src/harness.ts) 通过 `AgentDefinition` 接收默认模型、基础指令、工具目录和默认启用的工具名。[模型目录](./src/agent/model-catalog.ts) 按 `provider` 和 `modelId` 查找实例。Session 在轮次开始时读取配置，`createAgentLoop(config)` 解析模型并按会话保存的名称选择工具。真实跨供应商兼容性留到第八阶段验收。
 
 ## 架构目标与验收
 
@@ -82,7 +82,8 @@
 
 从读取两个不同项目的依赖，逐步扩展到经批准的实际变更。执行有副作用的操作前先落实授权。
 
-- [ ] **1. Agent 定义与工具目录**　从项目助手中提取可复用的模型、指令、工具和权限装配。每个工具在同一处定义 `description`、`inputSchema` 和 `execute`。按会话和任务确定每步可见工具，只将描述和参数 Schema 传给 SDK。Harness 通过工具目录统一分派，移除按工具名维护的 `switch`，执行前独立核对权限与可用性，处理撤销和同名替换。验收时新增一个工具，核对调度器无需改动、SDK 不会提前执行、开始记录写入失败时工具不会运行。
+- [x] **1. Agent 定义与工具目录（上）**　[工具目录](./src/agent/tool-catalog.ts) 的 `defineTool` 将描述、参数 Schema 和执行函数定义在一起。SDK 只接收选中工具的声明，Harness 按名称分派执行。[项目工具](./src/tools/package-json.ts) 共用清单读取逻辑。新增 `read_package_manager` 无需修改调度器。默认工具可由会话覆盖，空数组禁用所有工具。
+- [ ] **1. 每步工具选择与执行前授权（下）**　按会话、任务和当前权限确定每一步的工具列表。执行前再次核对权限与实现，处理撤销和同名替换。验证请求发出后撤权、等待开始记录时撤权、下一步可见范围变化。未执行的调用记录为 `skipped`，工具已经执行并返回业务错误时记录为 `returned`。两种结果都要回传给模型并能从历史恢复。
 - [ ] **2. 工作区与工具上下文**　由运行时传入工作目录、会话身份和取消信号。两个会话分别读取自己的项目，恢复和分支沿用原工作区。
 - [ ] **3. 并发与独占调度**　并发执行允许并行的任务，隔离独占操作。完成顺序变化时仍按调用顺序回传结果。
 - [ ] **4. 受限读取与搜索**　定位文件并查找内容，约束授权范围和输出大小。遇到拒绝或无结果时让模型调整后续行动。

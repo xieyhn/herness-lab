@@ -1,60 +1,57 @@
 import type { AgentLoop } from './agent/agent-loop.ts'
 import type { Model } from './agent/model-catalog.ts'
 import type { SessionCatalog, StoredSessionConfig } from './agent/store.ts'
+import type { ToolCatalog } from './agent/tool-catalog.ts'
 import { streamText } from 'ai'
 import { runAgentLoop } from './agent/agent-loop.ts'
 import { createModelCatalog } from './agent/model-catalog.ts'
 import { createRuntime } from './agent/runtime.ts'
-import { executePackageTool, packageTools } from './tools/package-json.ts'
+import { resolveTools, selectTools } from './agent/tool-catalog.ts'
 
-export interface SessionConfig {
+type ToolName<Tools extends ToolCatalog> = keyof Tools & string
+
+export interface AgentDefinition<Tools extends ToolCatalog> {
   model: Model
   instructions: string
-  toolNames: (keyof typeof packageTools)[]
+  tools: Tools
+  defaultToolNames: ToolName<Tools>[]
 }
 
-export type CreateSessionOptions = Partial<SessionConfig>
+export interface CreateSessionOptions<Tools extends ToolCatalog> {
+  model?: Model
+  instructions?: string
+  toolNames?: ToolName<Tools>[]
+}
 
-interface ProjectHarnessOptions {
+interface HarnessOptions<Tools extends ToolCatalog> {
   sessionCatalog: SessionCatalog
   models: Model[]
-  sessionDefaults: SessionConfig
-  cwd: string
+  agent: AgentDefinition<Tools>
   maxSteps?: number
 }
 
-function isProjectTool(name: string): name is keyof typeof packageTools {
-  return Object.hasOwn(packageTools, name)
-}
-
-function resolveToolNames(names: string[]) {
-  return names.map((name) => {
-    if (!isProjectTool(name))
-      throw new Error(`项目工具「${name}」不可用`)
-
-    return name
-  })
-}
-
-export function createProjectHarness({
+export function createHarness<Tools extends ToolCatalog>({
   sessionCatalog,
   models,
-  sessionDefaults,
-  cwd,
+  agent,
   maxSteps = 3,
-}: ProjectHarnessOptions) {
+}: HarnessOptions<Tools>) {
   const modelCatalog = createModelCatalog(models)
 
+  function resolveToolNames(names: string[]) {
+    return Array.from(resolveTools(agent.tools, names).keys())
+  }
+
   const defaults = {
-    model: modelCatalog.getModelRef(sessionDefaults.model),
-    instructions: sessionDefaults.instructions,
-    toolNames: resolveToolNames(sessionDefaults.toolNames),
+    model: modelCatalog.getModelRef(agent.model),
+    instructions: agent.instructions,
+    toolNames: resolveToolNames(agent.defaultToolNames),
   }
 
   function createAgentLoop(config: StoredSessionConfig): AgentLoop {
     const model = modelCatalog.resolve(config.model)
     const instructions = config.instructions
-    const toolNames = resolveToolNames(config.toolNames)
+    const { modelTools, executeTool } = selectTools(agent.tools, config.toolNames)
 
     return (input, control) => runAgentLoop({
       ...control,
@@ -64,8 +61,7 @@ export function createProjectHarness({
         model,
         instructions,
         messages,
-        tools: packageTools,
-        activeTools: toolNames,
+        tools: modelTools,
         abortSignal: signal,
         maxRetries: 0,
 
@@ -73,16 +69,7 @@ export function createProjectHarness({
         onError: () => undefined,
       }),
 
-      async executeTool(call) {
-        if (!toolNames.includes(call.toolName)) {
-          return {
-            type: 'error-text',
-            value: '当前会话不允许调用该工具',
-          }
-        }
-
-        return executePackageTool(cwd, call)
-      },
+      executeTool,
     })
   }
 
@@ -91,7 +78,7 @@ export function createProjectHarness({
     createAgentLoop,
   })
 
-  async function createSession(options: CreateSessionOptions = {}) {
+  async function createSession(options: CreateSessionOptions<Tools> = {}) {
     return runtime.createAndOpenSession({
       model: options.model
         ? modelCatalog.getModelRef(options.model)
