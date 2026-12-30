@@ -53,6 +53,7 @@ async function queryPackage(
 
 export const packageTools = {
   read_dependencies: defineTool({
+    executionMode: 'parallel',
     description: '读取指定分组的依赖及版本声明。',
     inputSchema: z.strictObject({
       section: dependencySections.keyof(),
@@ -64,6 +65,7 @@ export const packageTools = {
   }),
 
   check_package_script: defineTool({
+    executionMode: 'parallel',
     description: '检查脚本是否存在，不执行脚本。',
     inputSchema: z.strictObject({
       name: z.string().trim().min(1),
@@ -75,6 +77,7 @@ export const packageTools = {
   }),
 
   read_package_manager: defineTool({
+    executionMode: 'parallel',
     description: '读取 package.json 中声明的包管理器和版本。',
     inputSchema: z.strictObject({}),
     execute: (_, context: ToolContext<Project>) => queryPackage(context, manifest => ({

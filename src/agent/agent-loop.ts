@@ -32,6 +32,7 @@ interface AgentLoopOptions<Tools extends ToolSet> extends TurnInput {
   generate: Generate<Tools>
   getTool: GetTool<Tools>
   maxSteps: number
+  maxConcurrentTools: number
 }
 
 // 通知失败只停用本轮订阅，不能影响模型响应和持久化。
@@ -84,6 +85,7 @@ export async function runAgentLoop<Tools extends ToolSet>(options: AgentLoopOpti
 
     const localResults = await runLocalTools<Tools>({
       calls: pendingCalls,
+      maxConcurrentTools: options.maxConcurrentTools,
       finishReason: modelResult.finishReason,
       getTool,
       signal,

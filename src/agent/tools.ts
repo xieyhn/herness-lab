@@ -1,10 +1,12 @@
 import type { ToolResultPart, ToolSet, TypedToolCall } from 'ai'
 import type { ModelRequestResult } from './model-request.ts'
 import type { RecordProgress, ToolProgress } from './store.ts'
-import type { GetTool } from './tool-catalog.ts'
+import type { GetTool, ToolExecutionMode } from './tool-catalog.ts'
+import PQueue from 'p-queue'
 
 interface LocalToolBatch<Tools extends ToolSet> {
   calls: TypedToolCall<Tools>[]
+  maxConcurrentTools: number
   finishReason: ModelRequestResult['finishReason']
   getTool: GetTool<Tools>
   signal: AbortSignal
@@ -26,58 +28,120 @@ function skipped(value: string): ToolCompletion {
   }
 }
 
-async function runCall<Tools extends ToolSet>(
-  call: TypedToolCall<Tools>,
-  { finishReason, getTool, signal, record }: LocalToolBatch<Tools>,
-): Promise<ToolCompletion> {
-  if (finishReason !== 'tool-calls')
-    return skipped(`模型以 ${finishReason} 结束，本次调用未执行`)
+interface ToolTask {
+  executionMode: ToolExecutionMode
+  run: () => Promise<ToolResultPart>
+}
 
-  if (call.dynamic)
-    return skipped('当前不支持动态工具调用')
+function groupToolCalls(tasks: ToolTask[]) {
+  const groups: ToolTask[][] = []
 
-  const tool = getTool(call.toolName)
-  if (!tool)
-    return skipped('本轮未提供该工具')
+  for (const task of tasks) {
+    const last = groups.at(-1)
 
-  if (signal.aborted)
-    return skipped('用户已停止')
+    if (task.executionMode === 'parallel' && last?.[0]?.executionMode === 'parallel')
+      last.push(task)
+    else
+      groups.push([task])
+  }
 
-  await record({
-    type: 'tool-start',
-    toolCallId: call.toolCallId,
-  })
-
-  if (signal.aborted)
-    return skipped('用户已停止')
-
-  const output = await tool.execute(call.input)
-
-  return { outcome: 'returned', output }
+  return groups
 }
 
 export async function runLocalTools<Tools extends ToolSet>(batch: LocalToolBatch<Tools>) {
-  const { calls, record } = batch
-  const results: ToolResultPart[] = []
+  const { calls, finishReason, getTool, maxConcurrentTools, signal, record } = batch
 
-  for (const call of calls) {
+  if (!calls.length)
+    return []
+
+  const queue = new PQueue({ concurrency: maxConcurrentTools })
+
+  let failed = false
+
+  function planCall(call: TypedToolCall<Tools>): ToolTask {
     const { toolCallId, toolName } = call
-    const { outcome, output } = await runCall(call, batch)
 
-    await record({
-      type: 'tool-end',
-      toolCallId,
-      outcome,
-      output,
-    })
+    async function finish({ outcome, output }: ToolCompletion): Promise<ToolResultPart> {
+      await record({
+        type: 'tool-end',
+        toolCallId,
+        outcome,
+        output,
+      })
 
-    results.push({
-      type: 'tool-result',
-      toolCallId,
-      toolName,
-      output,
-    })
+      return {
+        type: 'tool-result',
+        toolCallId,
+        toolName,
+        output,
+      }
+    }
+
+    function skip(reason: string): ToolTask {
+      return {
+        executionMode: 'exclusive',
+        run: () => finish(skipped(reason)),
+      }
+    }
+
+    if (finishReason !== 'tool-calls')
+      return skip(`模型以 ${finishReason} 结束，本次调用未执行`)
+
+    if (call.dynamic)
+      return skip('当前不支持动态工具调用')
+
+    const tool = getTool(call.toolName)
+
+    if (!tool)
+      return skip('本轮未提供该工具')
+
+    function stopped() {
+      return finish(skipped(signal.aborted ? '用户已停止' : '同一步的其他调用失败'))
+    }
+
+    return {
+      executionMode: tool.executionMode,
+
+      async run() {
+        if (signal.aborted || failed)
+          return stopped()
+
+        await record({ type: 'tool-start', toolCallId })
+
+        if (signal.aborted || failed)
+          return stopped()
+
+        const output = await tool.execute(call.input)
+
+        return finish({ outcome: 'returned', output })
+      },
+    }
   }
 
-  return results
+  async function runTask(task: ToolTask) {
+    try {
+      return await task.run()
+    }
+    catch (error) {
+      failed = true
+      throw error
+    }
+  }
+
+  const groups = groupToolCalls(calls.map(planCall))
+
+  const settled: PromiseSettledResult<ToolResultPart>[] = []
+
+  for (const group of groups) {
+    const jobs = group.map(task => queue.add(() => runTask(task)))
+
+    settled.push(...await Promise.allSettled(jobs))
+  }
+
+  return settled.map((item) => {
+    if (item.status === 'rejected')
+      throw item.reason
+
+    return item.value
+  })
 }

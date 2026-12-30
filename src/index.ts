@@ -11,13 +11,16 @@ async function main() {
   using db = new DatabaseSync(':memory:')
 
   const orders = new Map<string, string>()
+
   orders.set('1001', '已发货')
+  orders.set('1002', '待付款')
 
   const harness = createHarness({
     sessionCatalog: createSqliteSessionCatalog(db),
     models: [flash],
     tools: orderTools,
-    maxSteps: 2,
+    maxSteps: 3,
+    maxConcurrentTools: 2,
 
     async resolveProfile(id: string): Promise<Profile<'read_order', Shop>> {
       if (id !== 'east')
@@ -25,7 +28,7 @@ async function main() {
 
       return {
         resource: { orders },
-        instructions: '调用一次 read_order 查询订单，原样回答订单状态。',
+        instructions: '请在同一步对每个订单各调用一次 read_order，收到结果后逐行列出订单号和原始状态。',
         tools: ['read_order'],
         defaultModel: flash,
       }
@@ -37,7 +40,7 @@ async function main() {
       profileId: 'east',
     })
 
-    const turn = await session.runTurn('订单 1001 的状态是什么？', {
+    const turn = await session.runTurn('查询订单 1001 和 1002 的状态。', {
       signal: AbortSignal.timeout(60_000),
     })
 
@@ -48,11 +51,16 @@ async function main() {
 
     const calls = saved.steps.flatMap(step => step.localCalls)
 
-    assert.equal(calls.length, 1)
-    assert.equal(calls[0]?.toolName, 'read_order')
-    assert.equal(calls[0]?.outcome, 'returned')
-    assert.ok(saved.text.includes('已发货'))
+    assert.equal(calls.length, 2)
 
+    assert.ok(calls.every(c => c.toolName === 'read_order' && c.outcome === 'returned'))
+
+    const lines = saved.text.split('\n')
+
+    for (const [orderId, status] of orders)
+      assert.ok(lines.some(line => line.includes(orderId) && line.includes(status)))
+
+    console.log('每步本地调用数', saved.steps.map(step => step.localCalls.length))
     console.log('用户提问', saved.userMessage.content)
     console.log('模型回答', saved.text)
     console.log('Token', saved.steps.reduce((sum, step) => sum + (step.usage?.totalTokens ?? 0), 0))

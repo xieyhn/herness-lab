@@ -22,6 +22,7 @@ interface HarnessOptions<Inputs, Resource> {
   tools: ToolDefinitions<Inputs, Resource>
   resolveProfile: (profileId: string, signal: AbortSignal) => Promise<Profile<keyof Inputs & string, Resource>>
   maxSteps?: number
+  maxConcurrentTools?: number
 }
 
 export function createHarness<Inputs extends Record<string, unknown>, Resource>({
@@ -30,7 +31,11 @@ export function createHarness<Inputs extends Record<string, unknown>, Resource>(
   tools,
   resolveProfile,
   maxSteps = 3,
+  maxConcurrentTools = 4,
 }: HarnessOptions<Inputs, Resource>): ReturnType<typeof createRuntime> {
+  if (!Number.isSafeInteger(maxConcurrentTools) || maxConcurrentTools < 1)
+    throw new RangeError('maxConcurrentTools 必须是正整数')
+
   const modelCatalog = createModelCatalog(models)
   const { validateTools, selectTools } = createToolCatalog(tools)
 
@@ -74,6 +79,7 @@ export function createHarness<Inputs extends Record<string, unknown>, Resource>(
         agentLoop: input => runAgentLoop({
           ...input,
           maxSteps,
+          maxConcurrentTools,
           getTool,
           generate: (messages, abortSignal) => streamText({
             model,

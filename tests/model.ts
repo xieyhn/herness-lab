@@ -1,23 +1,34 @@
 import { convertArrayToReadableStream, MockLanguageModelV4 } from 'ai/test'
 
 export function toolModel(toolName: string, input: object = {}, duplicateId = false) {
-  let sequence = 0
+  return batchModel([
+    { toolName, input },
+  ], duplicateId)
+}
 
+interface ModelCall {
+  toolName: string
+  input: object
+}
+
+export function batchModel(requests: ModelCall[], duplicateId = false) {
+  let sequence = 0
   return new MockLanguageModelV4({
     async doStream({ prompt }) {
       const done = prompt.at(-1)?.role === 'tool'
       const reason = done ? 'stop' : 'tool-calls'
 
-      const call = {
-        type: 'tool-call' as const,
-        toolCallId: `call-${++sequence}`,
-        toolName,
-        input: JSON.stringify(input),
-      }
+      const calls = done
+        ? []
+        : requests.map(({ toolName, input }) => ({
+            type: 'tool-call' as const,
+            toolCallId: `call-${++sequence}`,
+            toolName,
+            input: JSON.stringify(input),
+          }))
 
-      const calls = duplicateId
-        ? [call, call]
-        : [call]
+      if (duplicateId && calls[0])
+        calls.push(calls[0])
 
       const parts = done
         ? [

@@ -3,6 +3,8 @@ import type z from 'zod'
 
 export type ToolOutput = ToolResultPart['output']
 
+export type ToolExecutionMode = 'parallel' | 'exclusive'
+
 export interface ToolContext<Resource> {
   sessionId: string
   profileId: string
@@ -11,6 +13,7 @@ export interface ToolContext<Resource> {
 }
 
 interface LocalTool<Input> {
+  executionMode: ToolExecutionMode
   execute: (input: Input) => Promise<ToolOutput>
 }
 
@@ -20,6 +23,7 @@ interface ToolDeclaration<Input> {
 }
 
 type ToolDefinition<Input, Resource> = ToolDeclaration<Input> & {
+  executionMode?: ToolExecutionMode
   execute: (input: Input, context: ToolContext<Resource>) => Promise<ToolOutput>
 }
 
@@ -29,6 +33,7 @@ export function defineTool<
 >(tool: {
   description: string
   inputSchema: Schema
+  executionMode?: ToolExecutionMode
   execute: ToolDefinition<z.output<Schema>, Resource>['execute']
 }) {
   return tool
@@ -47,6 +52,7 @@ export function createToolCatalog<Inputs extends Record<string, unknown>, Resour
 ) {
   const registered: {
     [Name in keyof Inputs]: {
+      executionMode: ToolExecutionMode
       declaration: ToolDeclaration<Inputs[Name]>
       execute: ToolDefinition<Inputs[Name], Resource>['execute']
     }
@@ -56,8 +62,10 @@ export function createToolCatalog<Inputs extends Record<string, unknown>, Resour
     if (!Object.hasOwn(tools, name))
       continue
 
-    const { description, inputSchema, execute } = tools[name]
+    const { description, inputSchema, execute, executionMode = 'exclusive' } = tools[name]
+
     registered[name] = {
+      executionMode,
       declaration: { description, inputSchema },
       execute,
     }
@@ -89,6 +97,7 @@ export function createToolCatalog<Inputs extends Record<string, unknown>, Resour
         return
 
       return {
+        executionMode: registered[name].executionMode,
         execute: input => registered[name].execute(input, context),
       }
     }
