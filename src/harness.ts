@@ -8,28 +8,29 @@ import { createRuntime } from './agent/runtime.ts'
 import { profileIdSchema } from './agent/store.ts'
 import { createToolCatalog } from './agent/tool-catalog.ts'
 
-export interface Profile<Name extends string> {
+export interface Profile<Name extends string, Resource> {
+  resource: Resource
   instructions: string
   tools: Name[]
   defaultModel: Model
   additionalModels?: Model[]
 }
 
-interface HarnessOptions<Inputs> {
+interface HarnessOptions<Inputs, Resource> {
   sessionCatalog: SessionCatalog
   models: Model[]
-  tools: ToolDefinitions<Inputs>
-  resolveProfile: (profileId: string, signal: AbortSignal) => Promise<Profile<keyof Inputs & string>>
+  tools: ToolDefinitions<Inputs, Resource>
+  resolveProfile: (profileId: string, signal: AbortSignal) => Promise<Profile<keyof Inputs & string, Resource>>
   maxSteps?: number
 }
 
-export function createHarness<Inputs extends Record<string, unknown>>({
+export function createHarness<Inputs extends Record<string, unknown>, Resource>({
   sessionCatalog,
   models,
   tools,
   resolveProfile,
   maxSteps = 3,
-}: HarnessOptions<Inputs>) {
+}: HarnessOptions<Inputs, Resource>) {
   const modelCatalog = createModelCatalog(models)
   const { validateTools, selectTools } = createToolCatalog(tools)
 
@@ -51,9 +52,16 @@ export function createHarness<Inputs extends Record<string, unknown>>({
       return ref
     },
 
-    async prepareRun({ profileId, signal, model: selected }) {
+    async prepareRun({ sessionId, profileId, signal, model: selected }) {
       const { profile, model, ref } = await loadProfile(profileId, signal, modelCatalog.resolve(selected))
-      const { modelTools, getTool } = selectTools(profile.tools)
+
+      const { modelTools, getTool } = selectTools(profile.tools, {
+        sessionId,
+        profileId,
+        signal,
+        resource: profile.resource,
+      })
+
       const snapshot: TurnSnapshot = {
         model: ref,
         instructions: profile.instructions,

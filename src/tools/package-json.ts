@@ -1,5 +1,5 @@
 import type { JSONValue } from 'ai'
-import type { ToolOutput } from '../agent/tool-catalog.ts'
+import type { ToolContext, ToolOutput } from '../agent/tool-catalog.ts'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import z from 'zod'
@@ -20,58 +20,65 @@ const managerSection = z.object({
   packageManager: z.string().optional(),
 })
 
-export function createPackageTools(cwd: string) {
-  async function queryPackage(
-    select: (manifest: unknown) => JSONValue,
-  ): Promise<ToolOutput> {
-    try {
-      const source = await readFile(join(cwd, 'package.json'), 'utf-8')
-      const manifest: unknown = JSON.parse(source)
+export interface Project {
+  cwd: string
+}
 
-      const value = select(manifest)
+async function queryPackage(
+  { resource, signal }: ToolContext<Project>,
+  select: (manifest: unknown) => JSONValue,
+): Promise<ToolOutput> {
+  try {
+    const source = await readFile(join(resource.cwd, 'package.json'), { encoding: 'utf-8', signal })
 
-      return { type: 'json', value }
-    }
-    catch {
-      return {
-        type: 'error-json',
-        value: {
-          code: 'package-query-failed',
-          message: '无法读取或解析项目配置',
-        },
-      }
+    const manifest: unknown = JSON.parse(source)
+
+    const value = select(manifest)
+
+    return { type: 'json', value }
+  }
+  catch {
+    if (signal.aborted)
+      return { type: 'error-text', value: '已停止读取项目配置' }
+
+    return {
+      type: 'error-json',
+      value: {
+        code: 'package-query-failed',
+        message: '无法读取或解析项目配置',
+      },
     }
   }
+}
 
-  return {
-    read_dependencies: defineTool({
-      description: '读取指定分组的依赖及版本声明。',
-      inputSchema: z.strictObject({
-        section: dependencySections.keyof(),
-      }),
-      execute: ({ section }) => queryPackage(manifest => ({
-        section,
-        packages: dependencySections.parse(manifest)[section],
-      })),
+export const packageTools = {
+  read_dependencies: defineTool({
+    description: '读取指定分组的依赖及版本声明。',
+    inputSchema: z.strictObject({
+      section: dependencySections.keyof(),
     }),
+    execute: ({ section }, context: ToolContext<Project>) => queryPackage(context, manifest => ({
+      section,
+      packages: dependencySections.parse(manifest)[section],
+    })),
+  }),
 
-    check_package_script: defineTool({
-      description: '检查脚本是否存在，不执行脚本。',
-      inputSchema: z.strictObject({
-        name: z.string().trim().min(1),
-      }),
-      execute: ({ name }) => queryPackage(manifest => ({
-        name,
-        exists: Object.hasOwn(scriptSection.parse(manifest).scripts, name),
-      })),
+  check_package_script: defineTool({
+    description: '检查脚本是否存在，不执行脚本。',
+    inputSchema: z.strictObject({
+      name: z.string().trim().min(1),
     }),
+    execute: ({ name }, context: ToolContext<Project>) => queryPackage(context, manifest => ({
+      name,
+      exists: Object.hasOwn(scriptSection.parse(manifest).scripts, name),
+    })),
+  }),
 
-    read_package_manager: defineTool({
-      description: '读取 package.json 中声明的包管理器和版本。',
-      inputSchema: z.strictObject({}),
-      execute: () => queryPackage(manifest => ({
-        packageManager: managerSection.parse(manifest).packageManager ?? null,
-      })),
-    }),
-  }
+  read_package_manager: defineTool({
+    description: '读取 package.json 中声明的包管理器和版本。',
+    inputSchema: z.strictObject({}),
+    execute: (_, context: ToolContext<Project>) => queryPackage(context, manifest => ({
+      packageManager: managerSection.parse(manifest).packageManager ?? null,
+    })),
+  }),
 }

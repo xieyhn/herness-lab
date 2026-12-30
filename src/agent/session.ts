@@ -21,6 +21,7 @@ export interface SessionDefinition {
   resolveModel: (profileId: string, signal: AbortSignal, model?: Model) => Promise<ModelRef>
 
   prepareRun: (request: {
+    sessionId: string
     profileId: string
     model: ModelRef
     signal: AbortSignal
@@ -111,6 +112,7 @@ export function createSession({ definition, store, runtimeSignal }: SessionDepen
       inputMessages.push(userMessage)
 
       const { snapshot, agentLoop } = await definition.prepareRun({
+        sessionId: id,
         profileId,
         model,
         signal: control.signal,

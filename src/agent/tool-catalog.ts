@@ -3,6 +3,13 @@ import type z from 'zod'
 
 export type ToolOutput = ToolResultPart['output']
 
+export interface ToolContext<Resource> {
+  sessionId: string
+  profileId: string
+  signal: AbortSignal
+  resource: Resource
+}
+
 interface LocalTool<Input> {
   execute: (input: Input) => Promise<ToolOutput>
 }
@@ -12,25 +19,29 @@ interface ToolDeclaration<Input> {
   inputSchema: z.ZodType<Input>
 }
 
-type ToolDefinition<Input> = ToolDeclaration<Input> & LocalTool<Input>
+type ToolDefinition<Input, Resource> = ToolDeclaration<Input> & {
+  execute: (input: Input, context: ToolContext<Resource>) => Promise<ToolOutput>
+}
 
-export function defineTool<Input>(tool: ToolDefinition<Input>) {
+export function defineTool<Input, Resource>(tool: ToolDefinition<Input, Resource>) {
   return tool
 }
 
-export type ToolDefinitions<Inputs> = {
-  [Name in keyof Inputs]: ToolDefinition<Inputs[Name]>
+export type ToolDefinitions<Inputs, Resource> = {
+  [Name in keyof Inputs]: ToolDefinition<Inputs[Name], Resource>
 }
 
 export type GetTool<Tools extends ToolSet> = <Name extends keyof Tools & string>(
   name: Name,
 ) => LocalTool<StaticToolCall<Pick<Tools, Name>>['input']> | undefined
 
-export function createToolCatalog<Inputs extends Record<string, unknown>>(tools: ToolDefinitions<Inputs>) {
+export function createToolCatalog<Inputs extends Record<string, unknown>, Resource>(
+  tools: ToolDefinitions<Inputs, Resource>,
+) {
   const registered: {
     [Name in keyof Inputs]: {
       declaration: ToolDeclaration<Inputs[Name]>
-      local: LocalTool<Inputs[Name]>
+      execute: ToolDefinition<Inputs[Name], Resource>['execute']
     }
   } = Object.create(null)
 
@@ -41,7 +52,7 @@ export function createToolCatalog<Inputs extends Record<string, unknown>>(tools:
     const { description, inputSchema, execute } = tools[name]
     registered[name] = {
       declaration: { description, inputSchema },
-      local: { execute },
+      execute,
     }
   }
 
@@ -55,17 +66,24 @@ export function createToolCatalog<Inputs extends Record<string, unknown>>(tools:
     }
   }
 
-  function selectTools<Name extends keyof Inputs & string>(names: Name[]) {
+  function selectTools<Name extends keyof Inputs & string>(
+    names: Name[],
+    context: ToolContext<Resource>,
+  ) {
     validateTools(names)
+
     const modelTools: { [K in Name]: ToolDeclaration<Inputs[K]> } = Object.create(null)
 
     for (const name of names)
       modelTools[name] = registered[name].declaration
 
-    function getTool<K extends Name>(name: K) {
-      return Object.hasOwn(modelTools, name)
-        ? registered[name].local
-        : undefined
+    function getTool<K extends Name>(name: K): LocalTool<Inputs[K]> | undefined {
+      if (!Object.hasOwn(modelTools, name))
+        return
+
+      return {
+        execute: input => registered[name].execute(input, context),
+      }
     }
 
     return { modelTools, getTool }
