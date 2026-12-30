@@ -85,12 +85,12 @@ export function createSqliteTurnRecorder(
       )
   `)
 
-  function saveModelResponse(active: ActiveStep, { step, calls }: ModelEnd) {
-    const interrupted = step.finishReason === null
-      ? step
+  function saveModelResult(active: ActiveStep, { modelResult, calls }: ModelEnd) {
+    const interrupted = modelResult.finishReason === null
+      ? modelResult
       : undefined
 
-    const { usage } = step
+    const { usage } = modelResult
 
     const details = usage
       ? JSON.stringify({
@@ -102,8 +102,8 @@ export function createSqliteTurnRecorder(
 
     writeTransaction(db, () => {
       const result = updateStep.run(
-        step.inputCount,
-        step.finishReason,
+        modelResult.inputCount,
+        modelResult.finishReason,
         interrupted?.interruption ?? null,
         interrupted?.httpStatus ?? null,
         usage?.inputTokens ?? null,
@@ -116,7 +116,7 @@ export function createSqliteTurnRecorder(
       if (result.changes !== 1)
         throw new Error('步骤不存在或已有模型响应')
 
-      for (const [index, message] of step.outputMessages.entries()) {
+      for (const [index, message] of modelResult.modelMessages.entries()) {
         insertMessage.run(
           active.id,
           active.modelOffset + index,
@@ -149,7 +149,7 @@ export function createSqliteTurnRecorder(
       throw new Error(`没有正在执行的步骤`)
 
     if (event.type === 'model-end') {
-      saveModelResponse(active, event)
+      saveModelResult(active, event)
       return
     }
 

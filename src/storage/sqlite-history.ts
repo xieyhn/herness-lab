@@ -1,7 +1,6 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import z from 'zod'
-import { historyTurnSchema, savedTurnSchema } from '../agent/store.ts'
-import { readReadySelection } from './sqlite-directory.ts'
+import { historyTurnSchema, IncompleteTurnError, savedTurnSchema, storedSessionConfigSchema } from '../agent/store.ts'
 import { readTransaction } from './sqlite-transaction.ts'
 
 type Row = Record<string, SQLOutputValue>
@@ -102,9 +101,43 @@ function groupHistory(rows: ReturnType<typeof readRows>) {
   }))
 }
 
+function configFields(row: Row) {
+  return {
+    model: { provider: row.model_provider, modelId: row.model_id },
+    instructions: row.instructions,
+    toolNames: decode(row.tool_names_json),
+  }
+}
+
+export function readReadySessionConfig(db: DatabaseSync, sessionId: string) {
+  const row = db.prepare(`
+    SELECT s.model_provider, s.model_id, s.instructions, s.tool_names_json, t.id, EXISTS (
+      SELECT 1
+      FROM steps p
+      JOIN tool_calls c ON c.step_id = p.id
+      WHERE p.turn_id = t.id AND c.status = 'started'
+    ) AS has_unconfirmed_tool
+    FROM sessions s
+    LEFT JOIN turns t ON t.session_id = s.id AND t.reason IS NULL
+    WHERE s.id = ?
+  `).get(sessionId)
+
+  if (!row)
+    throw new Error('会话不存在')
+
+  if (row.id !== null) {
+    const issue = row.has_unconfirmed_tool ? '工具结果未知' : '轮次尚未结束'
+    throw new IncompleteTurnError(
+      `第 ${row.id} 条记录需要核对，${issue}，已暂停该会话`,
+    )
+  }
+
+  return storedSessionConfigSchema.parse(configFields(row))
+}
+
 export async function loadTurnContext(db: DatabaseSync, id: string) {
-  const { selection, rows } = readTransaction(db, () => ({
-    selection: readReadySelection(db, id),
+  const { config, rows } = readTransaction(db, () => ({
+    config: readReadySessionConfig(db, id),
     rows: readRows(db, id, 'context'),
   }))
 
@@ -115,20 +148,21 @@ export async function loadTurnContext(db: DatabaseSync, id: string) {
       steps: steps.map(item => item.messages),
     }))
 
-  return { selection, history, lastTurnId: history.at(-1)?.id ?? null }
+  return { config, history, lastTurnId: history.at(-1)?.id ?? null }
 }
 
 export async function readSqliteTurns(db: DatabaseSync, id: string) {
-  const rows = readTransaction(db, () => readRows(db, id, 'details'))
+  const rows = readTransaction(db, () => {
+    if (!db.prepare('SELECT 1 FROM sessions WHERE id = ?').get(id))
+      throw new Error('会话不存在')
+
+    return readRows(db, id, 'details')
+  })
 
   return groupHistory(rows).map(({ turn, userMessage, steps }) => savedTurnSchema.parse({
     id: turn.id,
     userMessage,
-    modelKey: turn.model_key,
-    presetKey: turn.preset_key,
-    modelId: turn.model_id,
-    instructions: turn.instructions,
-    toolNames: decode(turn.tool_names_json),
+    ...configFields(turn),
     reason: turn.reason,
     text: turn.final_text,
     unusedSupplementCount: turn.unused_supplement_count,

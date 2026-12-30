@@ -1,9 +1,11 @@
 import type { ToolCallPart, ToolResultPart, UserModelMessage } from 'ai'
-import type { RunResult } from './run.ts'
-import type { StepRecord } from './step.ts'
+import type { AgentLoopResult } from './agent-loop.ts'
+import type { ModelRef } from './model-catalog.ts'
+import type { ModelRequestResult } from './model-request.ts'
 import { assistantModelMessageSchema, toolModelMessageSchema, userModelMessageSchema } from 'ai'
 import z from 'zod'
 import { assistantText, buildStepMessages } from './messages.ts'
+import { modelRefSchema } from './model-catalog.ts'
 
 export interface StepStart {
   type: 'step-start'
@@ -13,7 +15,7 @@ export interface StepStart {
 
 export interface ModelEnd {
   type: 'model-end'
-  step: StepRecord
+  modelResult: ModelRequestResult
   calls: ToolCallPart[]
 }
 
@@ -31,7 +33,7 @@ export type Progress = StepStart | ModelEnd | ToolProgress
 export type RecordProgress = (event: Progress) => Promise<void>
 
 export interface TurnEnd {
-  reason: RunResult['reason']
+  reason: AgentLoopResult['reason']
   text: string
   unusedSupplementCount: number
 }
@@ -42,15 +44,15 @@ export interface TurnRecorder {
 }
 
 export interface TurnContext {
-  selection: SessionSelection
+  config: StoredSessionConfig
   history: HistoryTurn[]
   lastTurnId: number | null
 }
 
 export interface SessionStore {
   id: string
+  setModel: (model: ModelRef) => Promise<void>
   loadTurnContext: () => Promise<TurnContext>
-  getTurns: () => Promise<SavedTurn[]>
   prepareTurn: (
     userMessage: UserModelMessage,
     snapshot: TurnSnapshot,
@@ -64,33 +66,21 @@ export interface SessionSummary {
 }
 
 export interface SessionCatalog {
-  defaults: SessionSelection
-
-  create: (selection: SessionSelection) => Promise<string>
-
+  create: (config: StoredSessionConfig) => Promise<string>
   list: () => Promise<SessionSummary[]>
-
   rename: (id: string, title: string) => Promise<void>
-
+  getTurns: (id: string) => Promise<SavedTurn[]>
   open: (id: string) => Promise<SessionStore>
-
-  setSelection: (id: string, selection: SessionSelection) => Promise<void>
 }
 
-export const selectionSchema = z.object({
-  modelKey: z.string().min(1),
-  presetKey: z.string().min(1),
-})
-
-export type SessionSelection = z.infer<typeof selectionSchema>
-
-const snapshotSchema = selectionSchema.extend({
-  modelId: z.string(),
+export const storedSessionConfigSchema = z.object({
+  model: modelRefSchema,
   instructions: z.string(),
-  toolNames: z.array(z.string()),
+  toolNames: z.array(z.string().min(1)),
 })
 
-export type TurnSnapshot = z.infer<typeof snapshotSchema>
+export type StoredSessionConfig = z.infer<typeof storedSessionConfigSchema>
+export type TurnSnapshot = StoredSessionConfig
 
 const count = z.int().nonnegative()
 
@@ -134,7 +124,7 @@ const savedStepSchema = z.object({
 }))
 
 export const savedTurnSchema = historyTurnSchema.extend({
-  ...snapshotSchema.shape,
+  ...storedSessionConfigSchema.shape,
   unusedSupplementCount: count,
   reason: z.string().min(1),
   text: z.string(),

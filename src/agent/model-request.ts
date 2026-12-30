@@ -1,22 +1,12 @@
-import type { FinishReason, LanguageModelUsage, ModelMessage, StaticToolCall, streamText, ToolResultPart, ToolSet } from 'ai'
+import type { FinishReason, LanguageModelUsage, ModelMessage, ToolSet, TypedToolCall } from 'ai'
+import type { StepActions, TurnControl } from './agent-loop.ts'
 import type { ResponseMessage } from './messages.ts'
 import { AISDKError, APICallError } from 'ai'
 
-export interface RunControl {
-  signal: AbortSignal
-  onText?: (delta: string) => void
-}
-
-export interface StepActions<Tools extends ToolSet> {
-  generate: (messages: ModelMessage[], signal: AbortSignal) => ReturnType<typeof streamText<Tools>>
-  executeTool: (call: StaticToolCall<Tools>) => Promise<ToolResultPart['output']>
-}
-
 type Interruption = 'aborted' | 'request-failed'
 
-export type StepRecord = {
+export type ModelRequestSummary = {
   inputCount: number
-  outputMessages: ResponseMessage[]
   text: string
 } & (
   | { finishReason: FinishReason, usage: LanguageModelUsage }
@@ -28,23 +18,44 @@ export type StepRecord = {
   }
 )
 
+export type ModelRequestResult = ModelRequestSummary & {
+  modelMessages: ResponseMessage[]
+}
+
+// SDK 会将参数错误等失败也写成 tool-result，仅检查 toolResults 会漏掉这些调用。
+function collectAnsweredCallIds(modelMessages: ResponseMessage[]) {
+  const answeredIds = new Set<string>()
+
+  for (const message of modelMessages) {
+    if (typeof message.content === 'string')
+      continue
+
+    for (const part of message.content) {
+      if (part.type === 'tool-result')
+        answeredIds.add(part.toolCallId)
+    }
+  }
+
+  return answeredIds
+}
+
 export async function requestModel<Tools extends ToolSet>(
   messages: ModelMessage[],
   generate: StepActions<Tools>['generate'],
-  { signal, onText }: RunControl,
-): Promise<{ step: StepRecord, calls: StaticToolCall<Tools>[] }> {
+  { signal, onText }: TurnControl,
+): Promise<{ modelResult: ModelRequestResult, pendingCalls: TypedToolCall<Tools>[] }> {
   const inputCount = messages.length
   let text = ''
 
   function interrupted(interruption: Interruption, error?: unknown) {
-    const outputMessages: ResponseMessage[] = []
+    const modelMessages: ResponseMessage[] = []
 
     if (text)
-      outputMessages.push({ role: 'assistant', content: text })
+      modelMessages.push({ role: 'assistant', content: text })
 
-    const step: StepRecord = {
+    const modelResult: ModelRequestResult = {
       inputCount,
-      outputMessages,
+      modelMessages,
       text,
       finishReason: null,
       usage: null,
@@ -54,7 +65,7 @@ export async function requestModel<Tools extends ToolSet>(
         : undefined,
     }
 
-    return { step, calls: [] }
+    return { modelResult, pendingCalls: [] }
   }
 
   if (signal.aborted)
@@ -80,16 +91,21 @@ export async function requestModel<Tools extends ToolSet>(
       return interrupted('aborted')
 
     const result = await generation.finalStep
+    const modelMessages = result.response.messages
+    const answeredIds = collectAnsweredCallIds(modelMessages)
+    const pendingCalls = result.toolCalls.filter(call =>
+      !call.providerExecuted && !answeredIds.has(call.toolCallId),
+    )
 
     return {
-      step: {
+      modelResult: {
         inputCount,
-        outputMessages: result.response.messages,
+        modelMessages,
         text: result.text,
         finishReason: result.finishReason,
         usage: result.usage,
       },
-      calls: result.staticToolCalls,
+      pendingCalls,
     }
   }
   catch (error) {

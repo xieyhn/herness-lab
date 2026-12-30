@@ -1,5 +1,4 @@
 import type { UserModelMessage } from 'ai'
-import type { RecordProgress } from './store.ts'
 
 type Delivery = { status: 'included', step: number } | { status: 'not-active' | 'unused' }
 
@@ -30,20 +29,26 @@ export function createTurnInbox() {
     activeSignal = signal
   }
 
-  async function beginStep(
-    step: number,
-    record: RecordProgress,
-  ) {
-    const supplements = step === 1
-      ? []
-      : pending.map(item => item.message)
+  function prepareBatch() {
+    const first = pending[0]
+    if (!first)
+      return
 
-    await record({ type: 'step-start', stepNo: step, supplements })
+    const count = pending.length
 
-    for (const item of pending.splice(0, supplements.length))
-      item.resolve({ status: 'included', step })
+    function confirmIncluded(step: number) {
+      // 只确认领取时的队首批次，重复确认不能移除后来收到的消息。
+      if (pending[0] !== first)
+        return
 
-    return supplements
+      for (const item of pending.splice(0, count))
+        item.resolve({ status: 'included', step })
+    }
+
+    return {
+      messages: pending.map(item => item.message),
+      confirmIncluded,
+    }
   }
 
   function close() {
@@ -60,7 +65,7 @@ export function createTurnInbox() {
   return {
     activate,
     steer,
-    beginStep,
+    prepareBatch,
     close,
     pendingCount: () => pending.length,
   }

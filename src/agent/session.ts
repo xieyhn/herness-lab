@@ -1,38 +1,66 @@
 import type { ModelMessage, UserModelMessage } from 'ai'
+import type { AgentLoop, AgentLoopResult, TurnControl } from './agent-loop.ts'
 import type { TurnInbox } from './inbox.ts'
-import type { RunResult, TurnInput } from './run.ts'
-import type { RunControl } from './step.ts'
-import type { HistoryTurn, SessionSelection, SessionStore, TurnSnapshot } from './store.ts'
+import type { Model, ModelRef } from './model-catalog.ts'
+import type { HistoryTurn, SessionStore, StoredSessionConfig, TurnSnapshot } from './store.ts'
+import PQueue from 'p-queue'
 import { createTurnInbox } from './inbox.ts'
 
-export type Turn<Result> = Result & {
+export type Turn = AgentLoopResult & TurnSnapshot & {
   userMessage: UserModelMessage
   unusedSupplementCount: number
 }
 
-interface QueuedTurn<Result> {
+interface TurnRequest {
   prompt: string
-  options: Partial<RunControl>
+  options: Partial<TurnControl>
   inbox: TurnInbox
-  done: PromiseWithResolvers<Turn<Result>>
 }
 
-interface PreparedRun<Result> {
-  snapshot: TurnSnapshot
-
-  run: (input: TurnInput, control: RunControl) => Promise<Result>
+export interface SessionDefinition {
+  getModelRef: (model: Model) => ModelRef
+  createAgentLoop: (config: StoredSessionConfig) => AgentLoop
 }
 
-export function createAgentSession<Result extends RunResult>(
-  prepareRun: (selection: SessionSelection) => PreparedRun<Result>,
+export function createSession(
+  definition: SessionDefinition,
   store: SessionStore,
-  lifecycle: {
-    ensureOpen: () => void
-    prepareControl: (options: Partial<RunControl>) => RunControl
-    track: <T>(task: Promise<T>) => Promise<T>
-  },
+  runtimeSignal: AbortSignal,
 ) {
-  const queue: QueuedTurn<Result>[] = []
+  const queue = new PQueue({ concurrency: 1 })
+  let accepting = true
+  let pendingModelChange: Promise<void> | undefined
+
+  function ensureAccepting() {
+    runtimeSignal.throwIfAborted()
+    if (!accepting)
+      throw new Error('会话实例已释放，请重新打开')
+  }
+
+  async function selectModel(model: Model) {
+    ensureAccepting()
+    const change = queue.add(() => {
+      runtimeSignal.throwIfAborted()
+      return store.setModel(definition.getModelRef(model))
+    })
+
+    pendingModelChange = change
+    try {
+      await change
+    }
+    finally {
+      if (pendingModelChange === change)
+        pendingModelChange = undefined
+    }
+  }
+
+  function prepareTurnControl(options: Partial<TurnControl>): TurnControl {
+    const signal = options.signal
+      ? AbortSignal.any([runtimeSignal, options.signal])
+      : runtimeSignal
+
+    return { ...options, signal }
+  }
 
   function buildHistory(turns: HistoryTurn[]): ModelMessage[] {
     return turns.flatMap((turn) => {
@@ -52,92 +80,81 @@ export function createAgentSession<Result extends RunResult>(
     })
   }
 
-  async function drain() {
-    while (true) {
-      const current = queue[0]
+  async function executeTurn({ prompt, options, inbox }: TurnRequest): Promise<Turn> {
+    try {
+      const control = prepareTurnControl(options)
+      inbox.activate(control.signal)
 
-      if (!current)
-        return
+      const { config, history, lastTurnId } = await store.loadTurnContext()
+      runtimeSignal.throwIfAborted()
 
-      const { prompt, options, inbox, done } = current
+      const userMessage: UserModelMessage = { role: 'user', content: prompt }
+      const inputMessages = buildHistory(history)
+      inputMessages.push(userMessage)
 
-      try {
-        lifecycle.ensureOpen()
+      const agentLoop = definition.createAgentLoop(config)
+      const { record, finish } = store.prepareTurn(userMessage, config, lastTurnId)
+      const result = await agentLoop({ inputMessages, inbox, record }, control)
 
-        const control = lifecycle.prepareControl(options)
+      const unusedSupplementCount = inbox.close()
+      await finish({
+        reason: result.reason,
+        text: result.text,
+        unusedSupplementCount,
+      })
 
-        inbox.activate(control.signal)
-
-        const { selection, history, lastTurnId } = await store.loadTurnContext()
-
-        lifecycle.ensureOpen()
-
-        const userMessage: UserModelMessage = {
-          role: 'user',
-          content: prompt,
-        }
-
-        const messages = buildHistory(history)
-        messages.push(userMessage)
-
-        const { snapshot, run: runTurn } = prepareRun(selection)
-
-        const { record, finish } = store.prepareTurn(userMessage, snapshot, lastTurnId)
-        const result = await runTurn(
-          { inputMessages: messages, inbox, record },
-          control,
-        )
-        const turn = {
-          ...result,
-          userMessage,
-          unusedSupplementCount: inbox.close(),
-        }
-        await finish({
-          reason: turn.reason,
-          text: turn.text,
-          unusedSupplementCount: turn.unusedSupplementCount,
-        })
-        done.resolve(turn)
+      return {
+        ...result,
+        ...config,
+        userMessage,
+        unusedSupplementCount,
       }
-      catch (error) {
-        inbox.close()
-        done.reject(error)
-      }
-      finally {
-        queue.shift()
-      }
+    }
+    catch (error) {
+      inbox.close()
+      throw error
     }
   }
 
-  function start(prompt: string, options: Partial<RunControl> = {}) {
-    lifecycle.ensureOpen()
-
+  function startTurn(prompt: string, options: Partial<TurnControl> = {}) {
+    ensureAccepting()
     const inbox = createTurnInbox()
-    const done = Promise.withResolvers<Turn<Result>>()
+    // 只依赖提交时排在本轮之前的最后一次切换，后续切换不影响本轮。
+    const requiredModelChange = pendingModelChange
+    const result = queue.add(async () => {
+      runtimeSignal.throwIfAborted()
+      if (requiredModelChange) {
+        try {
+          await requiredModelChange
+        }
+        catch (cause) {
+          throw new Error('模型切换失败，本轮未执行', { cause })
+        }
+      }
 
-    queue.push({ prompt, options, inbox, done })
+      return executeTurn({ prompt, options, inbox })
+    })
 
-    if (queue.length === 1)
-      void lifecycle.track(drain())
-
-    return { result: done.promise, steer: inbox.steer }
+    return { result, steer: inbox.steer }
   }
 
-  async function run(prompt: string, options: Partial<RunControl> = {}) {
-    return start(prompt, options).result
+  async function runTurn(prompt: string, options: Partial<TurnControl> = {}) {
+    return startTurn(prompt, options).result
   }
 
-  async function getTurns() {
-    lifecycle.ensureOpen()
-
-    return lifecycle.track(store.getTurns())
+  function dispose() {
+    accepting = false
+    return queue.onIdle()
   }
 
-  return {
+  const session = {
     id: store.id,
-    start,
-    run,
-    getTurns,
-    isBusy: () => queue.length > 0,
+    startTurn,
+    runTurn,
+    selectModel,
   }
+
+  return { session, dispose }
 }
+
+export type Session = ReturnType<typeof createSession>['session']

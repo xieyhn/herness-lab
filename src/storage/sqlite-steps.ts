@@ -16,16 +16,15 @@ export function createSqliteStepWriter(
     INSERT INTO turns (
       session_id,
       user_message_json,
-      model_key,
-      preset_key,
+      model_provider,
       model_id,
       instructions,
       tool_names_json
     )
-    SELECT id, :message, model_key, preset_key, :modelId, :instructions, :toolNames
+    SELECT id, :message, model_provider, model_id, :instructions, :toolNames
     FROM sessions
     WHERE id = :sessionId
-      AND model_key = :modelKey AND preset_key = :presetKey
+      AND model_provider = :provider AND model_id = :modelId
       AND (SELECT MAX(id) FROM turns WHERE session_id = :sessionId) IS :lastTurnId
   `)
 
@@ -68,9 +67,8 @@ export function createSqliteStepWriter(
       sessionId,
       lastTurnId,
       message: JSON.stringify(userMessage),
-      modelKey: snapshot.modelKey,
-      presetKey: snapshot.presetKey,
-      modelId: snapshot.modelId,
+      provider: snapshot.model.provider,
+      modelId: snapshot.model.modelId,
       instructions: snapshot.instructions,
       toolNames: JSON.stringify(snapshot.toolNames),
     })

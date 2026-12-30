@@ -7,8 +7,11 @@ export function initializeSqliteSchema(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
       manual_title TEXT,
-      model_key TEXT NOT NULL,
-      preset_key TEXT NOT NULL
+      model_provider TEXT NOT NULL CHECK (length(model_provider) > 0),
+      model_id TEXT NOT NULL CHECK (length(model_id) > 0),
+      instructions TEXT NOT NULL,
+      tool_names_json TEXT NOT NULL
+        CHECK (json_type(tool_names_json) = 'array')
     ) STRICT;
 
     CREATE TABLE IF NOT EXISTS turns (
@@ -19,9 +22,8 @@ export function initializeSqliteSchema(db: DatabaseSync) {
       user_message_json TEXT NOT NULL
         CHECK (json_valid(user_message_json)),
 
-      model_key TEXT NOT NULL,
-      preset_key TEXT NOT NULL,
-      model_id TEXT NOT NULL,
+      model_provider TEXT NOT NULL CHECK (length(model_provider) > 0),
+      model_id TEXT NOT NULL CHECK (length(model_id) > 0),
       instructions TEXT NOT NULL,
 
       tool_names_json TEXT NOT NULL

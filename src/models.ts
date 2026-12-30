@@ -1,5 +1,4 @@
 import type { DeepSeekLanguageModelChatOptions } from '@ai-sdk/deepseek'
-import type { LanguageModel } from 'ai'
 import { deepSeek } from '@ai-sdk/deepseek'
 import { defaultSettingsMiddleware, wrapLanguageModel } from 'ai'
 
@@ -20,10 +19,5 @@ function deepSeekModel(id: string) {
   })
 }
 
-export type ModelCatalog = Map<string, Exclude<LanguageModel, string>>
-
-export const models: ModelCatalog = new Map()
-
-models.set('deepseek/flash', deepSeekModel('deepseek-flash'))
-
-models.set('deepseek/v4-pro', deepSeekModel('deepseek-v4-pro'))
+export const flash = deepSeekModel('deepseek-flash')
+export const pro = deepSeekModel('deepseek-v4-pro')

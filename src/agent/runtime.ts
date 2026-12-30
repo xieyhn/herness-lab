@@ -1,174 +1,127 @@
-import type { RunResult, TurnInput } from './run.ts'
-import type { RunControl } from './step.ts'
-import type { SessionCatalog, SessionSelection, TurnSnapshot } from './store.ts'
-import { createAgentSession } from './session.ts'
+import type { Session, SessionDefinition } from './session.ts'
+import type { SessionCatalog, StoredSessionConfig } from './store.ts'
+import { createSession } from './session.ts'
 
-export function createAgentRuntime<
-  Config extends { snapshot: TurnSnapshot },
-  Result extends RunResult,
->(
-  catalog: SessionCatalog,
-  resolveSelection: (selection: SessionSelection) => Config,
-  execute: (config: Config, input: TurnInput, control: RunControl) => Promise<Result>,
+interface SessionEntry {
+  session: Promise<Session>
+  dispose?: () => Promise<void>
+  releasing?: Promise<void>
+}
+
+export function createRuntime(
+  sessionCatalog: SessionCatalog,
+  definition: SessionDefinition,
 ) {
-  type Session = ReturnType<typeof createAgentSession<Result>>
-
-  const openSessions = new Map<string, Session>()
+  const sessions = new Map<string, SessionEntry>()
   const lifetime = new AbortController()
-  const activeTasks = new Set<Promise<unknown>>()
-  const openingSessions = new Map<string, Promise<Session>>()
-  const configuring = new Set<string>()
+  const { signal } = lifetime
+  const catalogTasks = new Set<Promise<unknown>>()
 
-  function ensureRuntimeOpen() {
-    if (lifetime.signal.aborted)
-      throw new Error(`Agent 已关闭`)
-  }
-
-  function prepareControl(id: string, options: Partial<RunControl>): RunControl {
-    if (configuring.has(id))
-      throw new Error('会话正在切换配置')
-
-    const signal = options.signal
-      ? AbortSignal.any([lifetime.signal, options.signal])
-      : lifetime.signal
-
-    return { ...options, signal }
-  }
-
-  async function track<T>(task: Promise<T>) {
-    activeTasks.add(task)
+  async function runCatalogOperation<T>(operation: () => Promise<T>) {
+    signal.throwIfAborted()
+    const task = operation()
+    catalogTasks.add(task)
 
     try {
       return await task
     }
     finally {
-      activeTasks.delete(task)
+      catalogTasks.delete(task)
     }
-  }
-
-  async function loadSession(id: string) {
-    const store = await catalog.open(id)
-    ensureRuntimeOpen()
-
-    function prepareRun(selection: SessionSelection) {
-      const config = resolveSelection(selection)
-
-      return {
-        snapshot: config.snapshot,
-
-        run: (input: TurnInput, control: RunControl) => execute(config, input, control),
-      }
-    }
-
-    const session = createAgentSession(prepareRun, store, {
-      ensureOpen: () => {
-        ensureRuntimeOpen()
-
-        if (openSessions.get(id) !== session)
-          throw new Error(`会话已关闭`)
-      },
-
-      prepareControl: options => prepareControl(id, options),
-
-      track,
-    })
-
-    openSessions.set(id, session)
-
-    return session
   }
 
   async function openSession(id: string) {
-    ensureRuntimeOpen()
+    signal.throwIfAborted()
 
-    const existing = openSessions.get(id) ?? openingSessions.get(id)
+    const existing = sessions.get(id)
+
+    if (existing?.releasing) {
+      await existing.releasing
+      return openSession(id)
+    }
 
     if (existing)
-      return existing
+      return existing.session
 
-    const task = track(loadSession(id))
+    const entry: SessionEntry = {
+      session: sessionCatalog.open(id).then((store) => {
+        signal.throwIfAborted()
+        if (entry.releasing)
+          throw new Error('会话在打开期间已释放，请重新打开')
 
-    openingSessions.set(id, task)
+        const { session, dispose } = createSession(definition, store, signal)
+        entry.dispose = dispose
+        return session
+      }),
+    }
+    sessions.set(id, entry)
 
     try {
-      return await task
+      return await entry.session
     }
-    finally {
-      openingSessions.delete(id)
+    catch (error) {
+      if (!entry.releasing)
+        sessions.delete(id)
+      throw error
     }
   }
 
-  async function createSession(selection = catalog.defaults) {
-    ensureRuntimeOpen()
+  function releaseEntry(id: string, entry: SessionEntry) {
+    if (entry.releasing)
+      return entry.releasing
 
-    resolveSelection(selection)
+    // 已打开的实例立即停止接收命令，尚在打开的实例等待存储操作结束。
+    const completion = entry.dispose?.() ?? Promise.allSettled([entry.session])
+    entry.releasing = completion.then(() => {
+      sessions.delete(id)
+    })
+    return entry.releasing
+  }
 
-    const id = await track(catalog.create(selection))
+  async function releaseSession(id: string) {
+    signal.throwIfAborted()
+    const entry = sessions.get(id)
+    if (entry)
+      await releaseEntry(id, entry)
+  }
 
+  async function createAndOpenSession(config: StoredSessionConfig) {
+    const id = await runCatalogOperation(() => sessionCatalog.create(config))
     return openSession(id)
   }
 
-  async function configureSession(id: string, selection: SessionSelection) {
-    ensureRuntimeOpen()
-
-    if (configuring.has(id) || openSessions.get(id)?.isBusy())
-      throw new Error('会话忙碌，暂时不能切换配置')
-
-    const next = { ...selection }
-
-    resolveSelection(next)
-
-    configuring.add(id)
-
-    try {
-      await openSession(id)
-
-      ensureRuntimeOpen()
-
-      await track(catalog.setSelection(id, next))
-    }
-    finally {
-      configuring.delete(id)
-    }
-  }
-
-  async function listSessions() {
-    ensureRuntimeOpen()
-
-    return track(catalog.list())
+  function listSessions() {
+    return runCatalogOperation(() => sessionCatalog.list())
   }
 
   async function renameSession(id: string, title: string) {
-    ensureRuntimeOpen()
+    const name = title.trim()
+    if (!name)
+      throw new Error('会话标题不能为空')
 
-    return track(catalog.rename(id, title))
+    return runCatalogOperation(() => sessionCatalog.rename(id, name))
   }
 
-  function closeSession(id: string) {
-    ensureRuntimeOpen()
-
-    if (openingSessions.has(id) || configuring.has(id))
-      throw new Error('会话正在打开或切换配置')
-
-    if (openSessions.get(id)?.isBusy())
-      throw new Error('会话仍有任务，请等待任务结束后再关闭')
-
-    openSessions.delete(id)
+  function getTurns(id: string) {
+    return runCatalogOperation(() => sessionCatalog.getTurns(id))
   }
 
   async function close() {
-    lifetime.abort()
-    await Promise.allSettled(activeTasks)
-    openSessions.clear()
+    lifetime.abort(new Error('Harness 已关闭'))
+    const releases = Array.from(sessions, ([id, entry]) => releaseEntry(id, entry))
+    await Promise.allSettled([
+      ...catalogTasks,
+      ...releases,
+    ])
   }
 
   return {
-    createSession,
-    configureSession,
+    createAndOpenSession,
     openSession,
+    releaseSession,
     listSessions,
     renameSession,
-    closeSession,
+    getTurns,
     close,
   }
 }
