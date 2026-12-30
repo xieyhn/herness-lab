@@ -3,7 +3,7 @@ import type { TurnInbox } from './inbox.ts'
 import type { ResponseMessage } from './messages.ts'
 import type { ModelRequestSummary } from './model-request.ts'
 import type { RecordProgress } from './store.ts'
-import type { PrepareTool } from './tool-catalog.ts'
+import type { ToolDispatch } from './tools.ts'
 import { buildStepMessages } from './messages.ts'
 import { requestModel } from './model-request.ts'
 import { runLocalTools } from './tools.ts'
@@ -15,13 +15,11 @@ export interface TurnControl {
   onText?: (delta: string) => void
 }
 
-export interface StepActions<Tools extends ToolSet> {
+export interface StepActions<Tools extends ToolSet> extends ToolDispatch<Tools> {
   generate: (
     messages: ModelMessage[],
     signal: AbortSignal,
   ) => ReturnType<typeof streamText<Tools>>
-
-  prepareTool: PrepareTool
 }
 
 export interface TurnInput {
@@ -65,7 +63,7 @@ function createTextNotifier(onText: TurnControl['onText']) {
 }
 
 export async function runAgentLoop<Tools extends ToolSet>(options: AgentLoopOptions<Tools>) {
-  const { inputMessages, inbox, maxSteps, record, signal, generate, prepareTool } = options
+  const { inputMessages, inbox, maxSteps, record, signal, generate, getTool, authorizeTool } = options
 
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1)
     throw new RangeError(`maxSteps 必须是正整数`)
@@ -95,7 +93,8 @@ export async function runAgentLoop<Tools extends ToolSet>(options: AgentLoopOpti
     const localResults = await runLocalTools<Tools>({
       calls: pendingCalls,
       finishReason: modelResult.finishReason,
-      prepareTool,
+      getTool,
+      authorizeTool,
       signal,
       record,
     })

@@ -1,80 +1,47 @@
-import type { ToolCallPart, ToolResultPart } from 'ai'
+import type { StaticToolCall, ToolResultPart, ToolSet } from 'ai'
 import type z from 'zod'
 
 export type ToolOutput = ToolResultPart['output']
 
-interface ToolDefinition<Input> {
-  description: string
-  inputSchema: z.ZodType<Input>
+interface LocalTool<Input> {
   execute: (input: Input) => Promise<ToolOutput>
 }
 
-export function defineTool<Input>({
-  description,
-  inputSchema,
-  execute,
-}: ToolDefinition<Input>) {
-  return {
-    declaration: { description, inputSchema },
-
-    prepare(input: unknown) {
-      const result = inputSchema.safeParse(input)
-
-      if (!result.success)
-        return
-
-      return {
-        input: result.data,
-        execute: () => execute(result.data),
-      }
-    },
-  }
+interface ToolDeclaration<Input> {
+  description: string
+  inputSchema: z.ZodType<Input>
 }
 
-export type ToolDefinitions = Record<string, ReturnType<typeof defineTool>>
+type ToolDefinition<Input> = ToolDeclaration<Input> & LocalTool<Input>
 
-type ToolInvocation = Pick<ToolCallPart, 'toolName' | 'input'>
-
-export type AuthorizeTool = (call: ToolInvocation) => boolean
-
-export function createToolCatalog(
-  tools: ToolDefinitions,
-  authorize: AuthorizeTool,
-) {
-  const registered = new Map(Object.entries(tools))
-
-  const modelTools = Object.fromEntries(
-    Array.from(registered, ([name, tool]) => [name, tool.declaration] as const),
-  )
-
-  function prepareTool({ input, toolName }: ToolInvocation) {
-    const tool = registered.get(toolName)
-
-    if (!tool)
-      return { reason: '工具未注册' }
-
-    const prepared = tool.prepare(input)
-
-    if (!prepared)
-      return { reason: '工具参数无效' }
-
-    const canExecute = () => {
-      try {
-        return authorize({ toolName, input: prepared.input }) === true
-      }
-      catch {
-        process.emitWarning('工具授权检查失败，本次调用已拒绝')
-        return false
-      }
-    }
-
-    return {
-      canExecute,
-      execute: prepared.execute,
-    }
-  }
-
-  return { modelTools, prepareTool }
+export function defineTool<Input>(tool: ToolDefinition<Input>) {
+  return tool
 }
 
-export type PrepareTool = ReturnType<typeof createToolCatalog>['prepareTool']
+export type ToolDefinitions<Inputs> = {
+  [Name in keyof Inputs]: ToolDefinition<Inputs[Name]>
+}
+
+export type GetTool<Tools extends ToolSet> = <Name extends keyof Tools & string>(
+  name: Name,
+) => LocalTool<StaticToolCall<Pick<Tools, Name>>['input']> | undefined
+
+export function createToolCatalog<Inputs extends Record<string, unknown>>(tools: ToolDefinitions<Inputs>) {
+  const modelTools: { [Name in keyof Inputs]: ToolDeclaration<Inputs[Name]> } = Object.create(null)
+  const registered: { [Name in keyof Inputs]?: LocalTool<Inputs[Name]> } = Object.create(null)
+
+  for (const name in tools) {
+    if (!Object.hasOwn(tools, name))
+      continue
+
+    const { description, inputSchema, execute } = tools[name]
+    modelTools[name] = { description, inputSchema }
+    registered[name] = { execute }
+  }
+
+  function getTool<Name extends keyof Inputs & string>(name: Name) {
+    return registered[name]
+  }
+
+  return { modelTools, getTool }
+}

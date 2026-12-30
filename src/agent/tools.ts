@@ -1,12 +1,20 @@
-import type { ToolResultPart, ToolSet, TypedToolCall } from 'ai'
+import type { ToolCallPart, ToolResultPart, ToolSet, TypedToolCall } from 'ai'
 import type { ModelRequestResult } from './model-request.ts'
 import type { RecordProgress, ToolProgress } from './store.ts'
-import type { PrepareTool } from './tool-catalog.ts'
+import type { GetTool } from './tool-catalog.ts'
 
-interface LocalToolBatch<Tools extends ToolSet> {
+type ToolInvocation = Pick<ToolCallPart, 'toolName' | 'input'>
+
+export type AuthorizeTool = (call: ToolInvocation) => boolean
+
+export interface ToolDispatch<Tools extends ToolSet> {
+  getTool: GetTool<Tools>
+  authorizeTool: AuthorizeTool
+}
+
+interface LocalToolBatch<Tools extends ToolSet> extends ToolDispatch<Tools> {
   calls: TypedToolCall<Tools>[]
   finishReason: ModelRequestResult['finishReason']
-  prepareTool: PrepareTool
   signal: AbortSignal
   record: RecordProgress
 }
@@ -26,11 +34,36 @@ function skipped(value: string): ToolCompletion {
   }
 }
 
+function isAuthorized({ toolName, input }: ToolInvocation, authorizeTool: AuthorizeTool) {
+  try {
+    // 授权回调修改参数时，后续复核和执行仍使用已记录的值。
+    return authorizeTool({
+      toolName,
+      input: structuredClone(input),
+    }) === true
+  }
+  catch {
+    process.emitWarning('工具授权检查失败，本次调用已拒绝')
+    return false
+  }
+}
+
+function checkAccess(call: ToolInvocation, signal: AbortSignal, authorizeTool: AuthorizeTool) {
+  // 宿主的授权回调也可能同步取消本轮。
+  const allowed = !signal.aborted && isAuthorized(call, authorizeTool)
+  if (signal.aborted)
+    return skipped('用户已停止')
+
+  if (!allowed)
+    return skipped('工具调用未获授权')
+}
+
 async function runCall<Tools extends ToolSet>(
   call: TypedToolCall<Tools>,
   {
     finishReason,
-    prepareTool,
+    getTool,
+    authorizeTool,
     signal,
     record,
   }: LocalToolBatch<Tools>,
@@ -41,29 +74,24 @@ async function runCall<Tools extends ToolSet>(
   if (call.dynamic)
     return skipped('当前不支持动态工具调用')
 
-  if (signal.aborted)
-    return skipped('用户已停止')
+  const tool = getTool(call.toolName)
+  if (!tool)
+    return skipped('工具未注册')
 
-  const prepared = prepareTool(call)
-
-  if (prepared.reason !== undefined)
-    return skipped(prepared.reason)
-
-  if (!prepared.canExecute())
-    return skipped('工具调用未获授权')
+  const beforeStart = checkAccess(call, signal, authorizeTool)
+  if (beforeStart)
+    return beforeStart
 
   await record({
     type: 'tool-start',
     toolCallId: call.toolCallId,
   })
 
-  if (signal.aborted)
-    return skipped('用户已停止')
+  const beforeExecute = checkAccess(call, signal, authorizeTool)
+  if (beforeExecute)
+    return beforeExecute
 
-  if (!prepared.canExecute())
-    return skipped('工具调用未获授权')
-
-  const output = await prepared.execute()
+  const output = await tool.execute(call.input)
 
   return { outcome: 'returned', output }
 }

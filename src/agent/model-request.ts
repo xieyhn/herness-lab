@@ -12,7 +12,7 @@ export type ModelRequestSummary = {
   | { finishReason: FinishReason, usage: LanguageModelUsage }
   | {
     finishReason: null
-    usage: null
+    usage: LanguageModelUsage | null
     interruption: Interruption
     httpStatus: number | undefined
   }
@@ -47,7 +47,10 @@ export async function requestModel<Tools extends ToolSet>(
   const inputCount = messages.length
   let text = ''
 
-  function interrupted(interruption: Interruption, error?: unknown) {
+  function interrupted(
+    interruption: Interruption,
+    { error, usage }: { error?: unknown, usage?: LanguageModelUsage } = {},
+  ) {
     const modelMessages: ResponseMessage[] = []
 
     if (text)
@@ -58,7 +61,7 @@ export async function requestModel<Tools extends ToolSet>(
       modelMessages,
       text,
       finishReason: null,
-      usage: null,
+      usage: usage ?? null,
       interruption,
       httpStatus: APICallError.isInstance(error)
         ? error.statusCode
@@ -79,7 +82,7 @@ export async function requestModel<Tools extends ToolSet>(
         return interrupted('aborted')
 
       if (part.type === 'error')
-        return interrupted('request-failed', part.error)
+        return interrupted('request-failed', { error: part.error })
 
       if (part.type === 'text-delta') {
         text += part.text
@@ -91,9 +94,20 @@ export async function requestModel<Tools extends ToolSet>(
       return interrupted('aborted')
 
     const result = await generation.finalStep
+    text = result.text
+    const calls = result.toolCalls
+
+    // ID 冲突时无法确定结果属于哪次调用，包含 SDK 已回答的调用也要检查。
+    if (new Set(calls.map(call => call.toolCallId)).size !== calls.length) {
+      process.emitWarning('同一步内的工具调用 ID 重复，已停止本轮，未执行本步的本地工具', {
+        code: 'AGENT_DUPLICATE_TOOL_CALL_ID',
+      })
+      return interrupted('request-failed', { usage: result.usage })
+    }
+
     const modelMessages = result.response.messages
     const answeredIds = collectAnsweredCallIds(modelMessages)
-    const pendingCalls = result.toolCalls.filter(call =>
+    const pendingCalls = calls.filter(call =>
       !call.providerExecuted && !answeredIds.has(call.toolCallId),
     )
 
@@ -101,7 +115,7 @@ export async function requestModel<Tools extends ToolSet>(
       modelResult: {
         inputCount,
         modelMessages,
-        text: result.text,
+        text,
         finishReason: result.finishReason,
         usage: result.usage,
       },
@@ -115,6 +129,6 @@ export async function requestModel<Tools extends ToolSet>(
     if (!AISDKError.isInstance(error))
       throw error
 
-    return interrupted('request-failed', error)
+    return interrupted('request-failed', { error })
   }
 }

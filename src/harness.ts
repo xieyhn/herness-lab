@@ -1,24 +1,25 @@
 import type { AgentLoop } from './agent/agent-loop.ts'
 import type { Model } from './agent/model-catalog.ts'
 import type { SessionCatalog, TurnSnapshot } from './agent/store.ts'
-import type { AuthorizeTool, ToolDefinitions } from './agent/tool-catalog.ts'
+import type { ToolDefinitions } from './agent/tool-catalog.ts'
+import type { AuthorizeTool } from './agent/tools.ts'
 import { streamText } from 'ai'
 import { runAgentLoop } from './agent/agent-loop.ts'
 import { createModelCatalog } from './agent/model-catalog.ts'
 import { createRuntime } from './agent/runtime.ts'
 import { createToolCatalog } from './agent/tool-catalog.ts'
 
-interface HarnessOptions {
+interface HarnessOptions<Inputs> {
   sessionCatalog: SessionCatalog
   models: Model[]
   defaultModel: Model
   instructions: string
-  tools: ToolDefinitions
+  tools: ToolDefinitions<Inputs>
   authorizeTool: AuthorizeTool
   maxSteps?: number
 }
 
-export function createHarness({
+export function createHarness<Inputs extends Record<string, unknown>>({
   sessionCatalog,
   models,
   defaultModel,
@@ -26,10 +27,10 @@ export function createHarness({
   tools,
   authorizeTool,
   maxSteps = 3,
-}: HarnessOptions) {
+}: HarnessOptions<Inputs>) {
   const modelCatalog = createModelCatalog(models)
   const defaultModelRef = modelCatalog.getModelRef(defaultModel)
-  const { modelTools, prepareTool } = createToolCatalog(tools, authorizeTool)
+  const { modelTools, getTool } = createToolCatalog(tools)
 
   function createAgentLoop(snapshot: TurnSnapshot): AgentLoop {
     const model = modelCatalog.resolve(snapshot.model)
@@ -50,7 +51,8 @@ export function createHarness({
         onError: () => undefined,
       }),
 
-      prepareTool,
+      getTool,
+      authorizeTool,
     })
   }
 
