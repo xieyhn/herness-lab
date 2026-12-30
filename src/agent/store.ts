@@ -51,6 +51,7 @@ export interface TurnContext {
 
 export interface SessionStore {
   id: string
+  recordActivity: (at: string) => Promise<void>
   setModel: (model: ModelRef) => Promise<void>
   loadTurnContext: () => Promise<TurnContext>
   prepareTurn: (
@@ -63,10 +64,14 @@ export interface SessionStore {
 export interface SessionSummary {
   id: string
   title: string
+  createdAt: string
+  updatedAt: string
+  lastActivityAt: string
 }
 
 export interface SessionCatalog {
   create: (config: StoredSessionConfig) => Promise<string>
+  fork: (sourceId: string, turnId: number) => Promise<string>
   list: () => Promise<SessionSummary[]>
   rename: (id: string, title: string) => Promise<void>
   getTurns: (id: string) => Promise<SavedTurn[]>
@@ -125,6 +130,8 @@ const savedStepSchema = z.object({
 
 export const savedTurnSchema = historyTurnSchema.extend({
   ...storedSessionConfigSchema.shape,
+  ownerSessionId: z.string().min(1),
+  turnNo: z.int().positive(),
   unusedSupplementCount: count,
   reason: z.string().min(1),
   text: z.string(),

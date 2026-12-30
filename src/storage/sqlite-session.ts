@@ -9,6 +9,16 @@ import { createSqliteTurnRecorder } from './sqlite-recorder.ts'
 export function openSqliteSession(db: DatabaseSync, id: string): SessionStore {
   readReadySessionConfig(db, id)
 
+  const updateActivity = db.prepare(`
+    UPDATE sessions
+    SET last_activity_at = :at
+    WHERE id = :id AND last_activity_at < :at
+  `)
+
+  async function recordActivity(at: string) {
+    updateActivity.run({ id, at })
+  }
+
   async function setModel(model: ModelRef) {
     const { provider, modelId } = modelRefSchema.parse(model)
     const result = db.prepare(`
@@ -31,6 +41,7 @@ export function openSqliteSession(db: DatabaseSync, id: string): SessionStore {
 
   return {
     id,
+    recordActivity,
     setModel,
     loadTurnContext: () => loadTurnContext(db, id),
     prepareTurn: (message, snapshot, lastTurnId) =>

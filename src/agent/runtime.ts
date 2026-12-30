@@ -49,7 +49,11 @@ export function createRuntime(
         if (entry.releasing)
           throw new Error('会话在打开期间已释放，请重新打开')
 
-        const { session, dispose } = createSession(definition, store, signal)
+        const { session, dispose } = createSession({
+          definition,
+          store,
+          runtimeSignal: signal,
+        })
         entry.dispose = dispose
         return session
       }),
@@ -90,6 +94,11 @@ export function createRuntime(
     return openSession(id)
   }
 
+  async function forkSession(sourceId: string, turnId: number) {
+    const id = await runCatalogOperation(() => sessionCatalog.fork(sourceId, turnId))
+    return openSession(id)
+  }
+
   function listSessions() {
     return runCatalogOperation(() => sessionCatalog.list())
   }
@@ -117,6 +126,7 @@ export function createRuntime(
 
   return {
     createAndOpenSession,
+    forkSession,
     openSession,
     releaseSession,
     listSessions,

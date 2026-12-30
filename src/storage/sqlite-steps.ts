@@ -11,21 +11,36 @@ export function createSqliteStepWriter(
   snapshot: TurnSnapshot,
   lastTurnId: number | null,
 ) {
-  // 空会话的最后轮次为 NULL，使用 IS 同时比较空值和已有轮次 ID。
   const insertTurn = db.prepare(`
+    WITH latest AS (
+      SELECT id, turn_no
+      FROM session_turns
+      WHERE visible_session_id = :sessionId
+      ORDER BY turn_no DESC
+      LIMIT 1
+    )
     INSERT INTO turns (
       session_id,
+      turn_no,
       user_message_json,
       model_provider,
       model_id,
       instructions,
       tool_names_json
     )
-    SELECT id, :message, model_provider, model_id, :instructions, :toolNames
-    FROM sessions
-    WHERE id = :sessionId
-      AND model_provider = :provider AND model_id = :modelId
-      AND (SELECT MAX(id) FROM turns WHERE session_id = :sessionId) IS :lastTurnId
+    SELECT
+      s.id,
+      COALESCE(latest.turn_no, 0) + 1,
+      :message,
+      s.model_provider,
+      s.model_id,
+      :instructions,
+      :toolNames
+    FROM sessions s
+    LEFT JOIN latest ON TRUE
+    WHERE s.id = :sessionId
+      AND s.model_provider = :provider AND s.model_id = :modelId
+      AND latest.id IS :lastTurnId
   `)
 
   const insertStep = db.prepare(`

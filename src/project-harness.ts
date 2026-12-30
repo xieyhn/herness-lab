@@ -103,6 +103,7 @@ export function createProjectHarness({
 
   return {
     createSession,
+    forkSession: runtime.forkSession,
     openSession: runtime.openSession,
     releaseSession: runtime.releaseSession,
     listSessions: runtime.listSessions,

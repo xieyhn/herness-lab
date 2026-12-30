@@ -54,33 +54,33 @@ function stepDetails(step: Row) {
 function readRows(db: DatabaseSync, id: string, mode: 'context' | 'details') {
   const detailed = mode === 'details'
   const turns = db.prepare(`
-    SELECT ${detailed ? '*' : 'id, user_message_json'} FROM turns
-    WHERE session_id = ? AND reason IS NOT NULL
-    ORDER BY id
+    SELECT ${detailed ? '*' : 'id, user_message_json'} FROM session_turns
+    WHERE visible_session_id = ? AND reason IS NOT NULL
+    ORDER BY turn_no
   `).all(id)
 
   const steps = db.prepare(`
     SELECT ${detailed ? 's.*' : 's.id, s.turn_id'} FROM steps s
-    JOIN turns t ON t.id = s.turn_id
-    WHERE t.session_id = ? AND t.reason IS NOT NULL
-    ORDER BY s.turn_id, s.step_no
+    JOIN session_turns t ON t.id = s.turn_id
+    WHERE t.visible_session_id = ? AND t.reason IS NOT NULL
+    ORDER BY t.turn_no, s.step_no
   `).all(id)
 
   const messages = db.prepare(`
     SELECT m.step_id, m.source, m.message_json FROM messages m
     JOIN steps s ON s.id = m.step_id
-    JOIN turns t ON t.id = s.turn_id
-    WHERE t.session_id = ? AND t.reason IS NOT NULL
-    ORDER BY m.step_id, m.position
+    JOIN session_turns t ON t.id = s.turn_id
+    WHERE t.visible_session_id = ? AND t.reason IS NOT NULL
+    ORDER BY t.turn_no, s.step_no, m.position
   `).all(id)
 
   const calls = db.prepare(`
     SELECT c.step_id, c.call_id, c.tool_name, c.output_json
     FROM tool_calls c
     JOIN steps s ON s.id = c.step_id
-    JOIN turns t ON t.id = s.turn_id
-    WHERE t.session_id = ? AND t.reason IS NOT NULL
-    ORDER BY c.step_id, c.position
+    JOIN session_turns t ON t.id = s.turn_id
+    WHERE t.visible_session_id = ? AND t.reason IS NOT NULL
+    ORDER BY t.turn_no, s.step_no, c.position
   `).all(id)
 
   return { turns, steps, messages, calls }
@@ -111,7 +111,7 @@ function configFields(row: Row) {
 
 export function readReadySessionConfig(db: DatabaseSync, sessionId: string) {
   const row = db.prepare(`
-    SELECT s.model_provider, s.model_id, s.instructions, s.tool_names_json, t.id, EXISTS (
+    SELECT s.model_provider, s.model_id, s.instructions, s.tool_names_json, t.turn_no, EXISTS (
       SELECT 1
       FROM steps p
       JOIN tool_calls c ON c.step_id = p.id
@@ -125,10 +125,13 @@ export function readReadySessionConfig(db: DatabaseSync, sessionId: string) {
   if (!row)
     throw new Error('会话不存在')
 
-  if (row.id !== null) {
-    const issue = row.has_unconfirmed_tool ? '工具结果未知' : '轮次尚未结束'
+  if (row.turn_no !== null) {
+    const issue = row.has_unconfirmed_tool
+      ? '工具结果未知'
+      : '轮次尚未结束'
+
     throw new IncompleteTurnError(
-      `第 ${row.id} 条记录需要核对，${issue}，已暂停该会话`,
+      `第 ${row.turn_no} 条记录需要核对，${issue}，已暂停该会话`,
     )
   }
 
@@ -162,6 +165,8 @@ export async function readSqliteTurns(db: DatabaseSync, id: string) {
   return groupHistory(rows).map(({ turn, userMessage, steps }) => savedTurnSchema.parse({
     id: turn.id,
     userMessage,
+    ownerSessionId: turn.session_id,
+    turnNo: turn.turn_no,
     ...configFields(turn),
     reason: turn.reason,
     text: turn.final_text,

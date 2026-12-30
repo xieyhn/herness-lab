@@ -1,6 +1,8 @@
 import type { UserModelMessage } from 'ai'
 
-type Delivery = { status: 'included', step: number } | { status: 'not-active' | 'unused' }
+type Delivery
+  = | { status: 'included', step: number }
+    | { status: 'unused' }
 
 interface PendingMessage {
   message: UserModelMessage
@@ -11,9 +13,9 @@ export function createTurnInbox() {
   const pending: PendingMessage[] = []
   let activeSignal: AbortSignal | undefined
 
-  async function steer(text: string): Promise<Delivery> {
+  function tryEnqueue(text: string) {
     if (!activeSignal || activeSignal.aborted)
-      return { status: 'not-active' }
+      return
 
     const { promise, resolve } = Promise.withResolvers<Delivery>()
 
@@ -64,7 +66,7 @@ export function createTurnInbox() {
 
   return {
     activate,
-    steer,
+    tryEnqueue,
     prepareBatch,
     close,
     pendingCount: () => pending.length,

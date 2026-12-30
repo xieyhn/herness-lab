@@ -1,11 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 export function initializeSqliteSchema(db: DatabaseSync) {
+  const nowUtc = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
+
   db.exec(`
     PRAGMA foreign_keys = ON;
 
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL DEFAULT (${nowUtc}),
+      updated_at TEXT NOT NULL DEFAULT (${nowUtc}),
+      last_activity_at TEXT NOT NULL DEFAULT (${nowUtc}),
       manual_title TEXT,
       model_provider TEXT NOT NULL CHECK (length(model_provider) > 0),
       model_id TEXT NOT NULL CHECK (length(model_id) > 0),
@@ -14,10 +19,24 @@ export function initializeSqliteSchema(db: DatabaseSync) {
         CHECK (json_type(tool_names_json) = 'array')
     ) STRICT;
 
+    CREATE INDEX IF NOT EXISTS sessions_by_activity
+      ON sessions(last_activity_at DESC);
+
+    CREATE TRIGGER IF NOT EXISTS session_details_changed
+    AFTER UPDATE OF manual_title, model_provider, model_id ON sessions
+    WHEN NEW.manual_title IS NOT OLD.manual_title
+      OR NEW.model_provider IS NOT OLD.model_provider
+      OR NEW.model_id IS NOT OLD.model_id
+    BEGIN
+      UPDATE sessions SET updated_at = ${nowUtc} WHERE id = NEW.id;
+    END;
+
     CREATE TABLE IF NOT EXISTS turns (
       id INTEGER PRIMARY KEY,
 
       session_id TEXT NOT NULL REFERENCES sessions(id),
+
+      turn_no INTEGER NOT NULL CHECK (turn_no >= 1),
 
       user_message_json TEXT NOT NULL
         CHECK (json_valid(user_message_json)),
@@ -36,13 +55,12 @@ export function initializeSqliteSchema(db: DatabaseSync) {
       unused_supplement_count INTEGER
         CHECK (unused_supplement_count >= 0),
 
+      UNIQUE (session_id, turn_no),
+
       CHECK ((reason IS NULL) = (final_text IS NULL)),
 
       CHECK ((reason IS NULL) = (unused_supplement_count IS NULL))
     ) STRICT;
-
-    CREATE INDEX IF NOT EXISTS turn_order
-      ON turns(session_id, id);
 
     CREATE UNIQUE INDEX IF NOT EXISTS one_open_turn
       ON turns(session_id)
@@ -114,5 +132,23 @@ export function initializeSqliteSchema(db: DatabaseSync) {
 
       CHECK ((status IN ('planned', 'started')) = (output_json IS NULL))
     ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS inherited_turns (
+      session_id TEXT NOT NULL REFERENCES sessions(id),
+
+      turn_id INTEGER NOT NULL REFERENCES turns(id),
+
+      PRIMARY KEY (session_id, turn_id)
+    ) STRICT;
+
+    CREATE VIEW IF NOT EXISTS session_turns AS
+      SELECT t.session_id AS visible_session_id, t.*
+      FROM turns t
+
+      UNION ALL
+
+      SELECT i.session_id AS visible_session_id, t.*
+      FROM inherited_turns i
+      JOIN turns t ON t.id = i.turn_id;
   `)
 }

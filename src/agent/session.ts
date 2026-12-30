@@ -22,11 +22,13 @@ export interface SessionDefinition {
   createAgentLoop: (config: StoredSessionConfig) => AgentLoop
 }
 
-export function createSession(
-  definition: SessionDefinition,
-  store: SessionStore,
-  runtimeSignal: AbortSignal,
-) {
+interface SessionDependencies {
+  definition: SessionDefinition
+  store: SessionStore
+  runtimeSignal: AbortSignal
+}
+
+export function createSession({ definition, store, runtimeSignal }: SessionDependencies) {
   const queue = new PQueue({ concurrency: 1 })
   let accepting = true
   let pendingModelChange: Promise<void> | undefined
@@ -116,9 +118,32 @@ export function createSession(
     }
   }
 
+  function recordActivity() {
+    const at = new Date().toISOString()
+
+    void store.recordActivity(at).catch(() => {
+      process.emitWarning('会话活跃时间更新失败，本轮仍会继续')
+    })
+  }
+
   function startTurn(prompt: string, options: Partial<TurnControl> = {}) {
     ensureAccepting()
     const inbox = createTurnInbox()
+
+    if (!options.signal?.aborted)
+      recordActivity()
+
+    async function steer(text: string) {
+      const delivery = inbox.tryEnqueue(text)
+
+      if (!delivery)
+        return { status: 'not-active' as const }
+
+      recordActivity()
+
+      return delivery
+    }
+
     // 只依赖提交时排在本轮之前的最后一次切换，后续切换不影响本轮。
     const requiredModelChange = pendingModelChange
     const result = queue.add(async () => {
@@ -135,7 +160,7 @@ export function createSession(
       return executeTurn({ prompt, options, inbox })
     })
 
-    return { result, steer: inbox.steer }
+    return { result, steer }
   }
 
   async function runTurn(prompt: string, options: Partial<TurnControl> = {}) {
