@@ -1,6 +1,7 @@
 import type { UserModelMessage } from 'ai'
 import type { DatabaseSync } from 'node:sqlite'
 import type { ModelEnd, TurnRecorder, TurnSnapshot } from '../agent/store.ts'
+import { buildModelMessages } from '../agent/messages.ts'
 import { createSqliteStepWriter } from './sqlite-steps.ts'
 import { createSqliteToolWriter } from './sqlite-tools.ts'
 import { writeTransaction } from './sqlite-transaction.ts'
@@ -17,6 +18,7 @@ export function createSqliteTurnRecorder(
   userMessage: UserModelMessage,
   snapshot: TurnSnapshot,
   lastTurnId: number | null,
+  resume?: { turnId: number, stepId: number },
 ): TurnRecorder {
   const beginStep = createSqliteStepWriter(
     db,
@@ -34,6 +36,7 @@ export function createSqliteTurnRecorder(
     SET
       input_count = ?,
       finish_reason = ?,
+      pause_reason = ?,
       interruption = ?,
       http_status = ?,
       input_tokens = ?,
@@ -73,7 +76,8 @@ export function createSqliteTurnRecorder(
         FROM steps s
         WHERE s.turn_id = turns.id
           AND (
-            (
+            s.pause_reason IS NOT NULL
+            OR (
               s.finish_reason IS NULL
               AND s.interruption IS NULL
             )
@@ -87,12 +91,8 @@ export function createSqliteTurnRecorder(
       )
   `)
 
-  function saveModelResult(active: ActiveStep, { modelResult, calls }: ModelEnd) {
-    const interrupted = modelResult.finishReason === null
-      ? modelResult
-      : undefined
-
-    const { usage } = modelResult
+  function saveModelCall(active: ActiveStep, { model, toolCallPlans, pause }: ModelEnd): void {
+    const { usage } = model
 
     const details = usage
       ? JSON.stringify({
@@ -104,10 +104,17 @@ export function createSqliteTurnRecorder(
 
     writeTransaction(db, () => {
       const result = updateStep.run(
-        modelResult.inputCount,
-        modelResult.finishReason,
-        interrupted?.interruption ?? null,
-        interrupted?.httpStatus ?? null,
+        model.inputCount,
+        model.status === 'responded'
+          ? model.finishReason
+          : null,
+        pause ? 'tool-approval' : null,
+        model.status === 'responded'
+          ? null
+          : model.status,
+        model.status === 'request-failed'
+          ? model.httpStatus ?? null
+          : null,
         usage?.inputTokens ?? null,
         usage?.outputTokens ?? null,
         usage?.totalTokens ?? null,
@@ -118,7 +125,7 @@ export function createSqliteTurnRecorder(
       if (result.changes !== 1)
         throw new Error('步骤不存在或已有模型响应')
 
-      for (const [index, message] of modelResult.modelMessages.entries()) {
+      for (const [index, message] of buildModelMessages(model).entries()) {
         insertMessage.run(
           active.id,
           active.modelOffset + index,
@@ -126,12 +133,23 @@ export function createSqliteTurnRecorder(
         )
       }
 
-      planCalls(active.id, calls)
+      planCalls(active.id, toolCallPlans, pause !== null)
+
+      if (pause) {
+        const saved = db.prepare(`
+          UPDATE turns SET unused_supplement_count = ?
+          WHERE id = (SELECT turn_id FROM steps WHERE id = ?) AND reason IS NULL
+        `).run(pause.unusedSupplementCount, active.id)
+        if (saved.changes !== 1)
+          throw new Error('无法记录暂停轮次的补充消息数量')
+      }
     })
   }
 
-  let turnId: number | bigint | undefined
-  let active: ActiveStep | undefined
+  let turnId: number | bigint | undefined = resume?.turnId
+  let active: ActiveStep | undefined = resume
+    ? { id: resume.stepId, modelOffset: 0 }
+    : undefined
 
   const record: TurnRecorder['record'] = async (event) => {
     if (event.type === 'step-start') {
@@ -144,18 +162,18 @@ export function createSqliteTurnRecorder(
         modelOffset: event.supplements.length,
       }
 
-      return
+      return Number(turnId)
     }
 
-    if (!active)
+    if (!active || turnId === undefined)
       throw new Error(`没有正在执行的步骤`)
 
-    if (event.type === 'model-end') {
-      saveModelResult(active, event)
-      return
-    }
+    if (event.type === 'model-end')
+      saveModelCall(active, event)
+    else
+      recordTool(active.id, event)
 
-    recordTool(active.id, event)
+    return Number(turnId)
   }
 
   const finish: TurnRecorder['finish'] = async (turn) => {

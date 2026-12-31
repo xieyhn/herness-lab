@@ -1,12 +1,11 @@
 import type { Turn } from '../src/agent/session.ts'
-import type { Profile } from '../src/harness.ts'
-import type { Shop } from '../src/tools/orders.ts'
 import type { ProjectWorkspace } from '../src/workspace.ts'
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { assert, expect, it } from 'vitest'
+import { IncompleteTurnError } from '../src/agent/store.ts'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { fileTools } from '../src/tools/files.ts'
@@ -15,13 +14,9 @@ import { openWorkspace } from '../src/workspace.ts'
 import { toolModel } from './model.ts'
 
 function result(turn: Turn) {
-  expect(turn.reason).toBe('stop')
+  expect(turn).toMatchObject({ status: 'finished', reason: 'stop' })
 
-  const message = turn.steps[0]?.outputMessages.at(-1)
-
-  assert.ok(message?.role === 'tool')
-
-  const part = message.content[0]
+  const part = turn.steps[0]?.localToolResults[0]
 
   assert.ok(part?.type === 'tool-result' && part.output.type === 'json')
 
@@ -56,9 +51,7 @@ it('并发会话读取各自的项目目录', async () => {
     models: [model],
     tools: fileTools,
 
-    async resolveProfile(
-      id: string,
-    ): Promise<Profile<keyof typeof fileTools, ProjectWorkspace>> {
+    async resolveProfile(id: string) {
       const resource = projects.get(id)
 
       if (!resource)
@@ -67,7 +60,9 @@ it('并发会话读取各自的项目目录', async () => {
       return {
         resource,
         instructions: '查项目',
-        tools: ['read_file'],
+        tools: {
+          read_file: 'allow',
+        },
         defaultModel: model,
       }
     },
@@ -123,7 +118,7 @@ it('并发会话读取各自的项目目录', async () => {
   }
 })
 
-function shopHarness(db: DatabaseSync) {
+function shopHarness(db: DatabaseSync, permission: 'allow' | 'ask' = 'allow') {
   const model = toolModel('read_order', {
     orderId: '1001',
   })
@@ -138,7 +133,7 @@ function shopHarness(db: DatabaseSync) {
     models: [model],
     tools: orderTools,
 
-    async resolveProfile(id: string): Promise<Profile<'read_order', Shop>> {
+    async resolveProfile(id: string) {
       const status = shops.get(id)
 
       if (!status)
@@ -151,7 +146,9 @@ function shopHarness(db: DatabaseSync) {
       return {
         resource: { orders },
         instructions: '查订单',
-        tools: ['read_order'],
+        tools: {
+          read_order: permission,
+        },
         defaultModel: model,
       }
     },
@@ -261,6 +258,56 @@ it('重开文件库后从历史分支，继承归属并独立续写', async () =
     ).toEqual([id, branch.id])
 
     expect(await h.getTurns(id)).toEqual([first])
+  }
+  finally {
+    await h.close()
+  }
+})
+
+it('关闭后重开文件库，原审批请求仍绑定同一次调用，不会重放或进入完成历史', async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'approval-'))
+  const file = join(root.path, 'test.sqlite')
+
+  async function firstRun() {
+    using db = new DatabaseSync(file)
+    const { h } = shopHarness(db, 'ask')
+    try {
+      const session = await h.createSession({ profileId: 'east' })
+      expect((await session.runTurn('查订单')).status).toBe('paused')
+      const approvalId = db.prepare('SELECT id FROM tool_approvals').get()?.id
+      assert.ok(typeof approvalId === 'string')
+      return { id: session.id, approvalId }
+    }
+    finally {
+      await h.close()
+    }
+  }
+
+  const { id, approvalId } = await firstRun()
+  using db = new DatabaseSync(file)
+  const { h, model } = shopHarness(db)
+  try {
+    expect(await h.getTurns(id)).toEqual([])
+    await expect(h.openSession(id)).rejects.toBeInstanceOf(IncompleteTurnError)
+    expect(model.doStreamCalls).toHaveLength(0)
+    expect(db.prepare(`
+      SELECT a.id, a.decision, c.status, c.tool_name,
+             json_extract(c.input_json, '$.orderId') AS order_id, s.pause_reason
+      FROM tool_approvals a
+      JOIN tool_calls c USING (step_id, call_id)
+      JOIN steps s ON s.id = c.step_id
+      JOIN turns t ON t.id = s.turn_id
+      WHERE t.session_id = ? AND t.reason IS NULL
+    `).all(id)).toEqual([
+      {
+        id: approvalId,
+        decision: null,
+        status: 'planned',
+        tool_name: 'read_order',
+        order_id: '1001',
+        pause_reason: 'tool-approval',
+      },
+    ])
   }
   finally {
     await h.close()

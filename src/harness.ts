@@ -1,6 +1,8 @@
-import type { Model } from './agent/model-catalog.ts'
+import type { Model, ModelRef } from './agent/model-catalog.ts'
+import type { PreparedRun } from './agent/session.ts'
 import type { SessionCatalog, TurnSnapshot } from './agent/store.ts'
 import type { ToolDefinitions } from './agent/tool-catalog.ts'
+import type { ToolPolicies } from './agent/tool-plan.ts'
 import { streamText } from 'ai'
 import { runAgentLoop } from './agent/agent-loop.ts'
 import { createModelCatalog } from './agent/model-catalog.ts'
@@ -8,10 +10,10 @@ import { createRuntime } from './agent/runtime.ts'
 import { profileIdSchema } from './agent/store.ts'
 import { createToolCatalog } from './agent/tool-catalog.ts'
 
-export interface Profile<Name extends string, Resource> {
+export interface Profile<Inputs, Resource> {
   resource: Resource
   instructions: string
-  tools: Name[]
+  tools: ToolPolicies<Inputs, Resource>
   defaultModel: Model
   additionalModels?: Model[]
 }
@@ -20,7 +22,7 @@ interface HarnessOptions<Inputs, Resource> {
   sessionCatalog: SessionCatalog
   models: Model[]
   tools: ToolDefinitions<Inputs, Resource>
-  resolveProfile: (profileId: string, signal: AbortSignal) => Promise<Profile<keyof Inputs & string, Resource>>
+  resolveProfile: (profileId: string, signal: AbortSignal) => Promise<Profile<NoInfer<Inputs>, Resource>>
   maxSteps?: number
   maxConcurrentTools?: number
 }
@@ -51,34 +53,42 @@ export function createHarness<Inputs extends Record<string, unknown>, Resource>(
   }
 
   return createRuntime(sessionCatalog, {
-    async resolveModel(profileId, signal, model) {
+    async resolveModel(profileId, signal, model): Promise<ModelRef> {
       const { profile, ref } = await loadProfile(profileId, signal, model)
       validateTools(profile.tools)
       return ref
     },
 
-    async prepareRun({ sessionId, profileId, signal, model: selected }) {
+    async prepareRun({ sessionId, profileId, signal, source }): Promise<PreparedRun> {
+      const selected = source.type === 'current'
+        ? source.model
+        : source.snapshot.model
       const { profile, model, ref } = await loadProfile(profileId, signal, modelCatalog.resolve(selected))
+      const original = source.type === 'snapshot'
+        ? source.snapshot
+        : undefined
 
-      const { modelTools, getTool } = selectTools(profile.tools, {
+      const { modelTools, getTool, toolPolicies } = selectTools(profile.tools, {
         sessionId,
         profileId,
         signal,
         resource: profile.resource,
-      })
+      }, original?.toolPolicies)
 
-      const snapshot: TurnSnapshot = {
+      const snapshot: TurnSnapshot = original ?? {
         model: ref,
         instructions: profile.instructions,
-        toolNames: Object.keys(modelTools),
+        toolPolicies,
+        maxSteps,
       }
 
       return {
         snapshot,
+        getTool,
 
         agentLoop: input => runAgentLoop({
           ...input,
-          maxSteps,
+          maxSteps: snapshot.maxSteps,
           maxConcurrentTools,
           getTool,
           generate: (messages, abortSignal) => streamText({

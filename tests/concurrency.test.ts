@@ -1,4 +1,3 @@
-import type { Profile } from '../src/harness.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import z from 'zod'
@@ -42,11 +41,14 @@ function setup(names: Name[], work: (n: number) => Promise<void>, limit = 2) {
     },
     maxConcurrentTools: limit,
 
-    async resolveProfile(): Promise<Profile<Name, unknown>> {
+    async resolveProfile() {
       return {
         resource: {},
         instructions: '测试',
-        tools: ['read', 'write'],
+        tools: {
+          read: 'allow',
+          write: 'allow',
+        },
         defaultModel: model,
       }
     },
@@ -125,7 +127,7 @@ it('读取有空位就补入，独占调用前后按组等待，结果按原顺�
     write.resolve()
   }
 
-  expect((await turn).reason).toBe('stop')
+  expect(await turn).toMatchObject({ status: 'finished', reason: 'stop' })
 
   const [saved] = await h.getTurns(session.id)
 
@@ -140,7 +142,7 @@ it('读取有空位就补入，独占调用前后按组等待，结果按原顺�
     })),
   }
 
-  expect(saved?.steps[0]?.outputMessages.at(-1)).toMatchObject(expected)
+  expect(saved?.steps[0]?.localToolResults).toMatchObject(expected.content)
   expect(model.doStreamCalls[1]?.prompt.at(-1)).toMatchObject(expected)
 })
 
@@ -164,7 +166,10 @@ it('同一 Profile 的两个 Session 各自执行独占工具', async () => {
     gate.resolve()
   }
 
-  expect((await turns).map(t => t.reason)).toEqual(['stop', 'stop'])
+  expect(await turns).toMatchObject([
+    { status: 'finished', reason: 'stop' },
+    { status: 'finished', reason: 'stop' },
+  ])
 })
 
 it('连续两个默认独占工具也要分开执行', async () => {
@@ -183,7 +188,7 @@ it('连续两个默认独占工具也要分开执行', async () => {
     gate.resolve()
   }
 
-  expect((await turn).reason).toBe('stop')
+  expect(await turn).toMatchObject({ status: 'finished', reason: 'stop' })
   expect(work).toHaveBeenCalledTimes(2)
 })
 
@@ -209,7 +214,7 @@ it('取消后同组排队项和后续独占组都跳过', async () => {
     gate.resolve()
   }
 
-  expect((await turn).reason).toBe('aborted')
+  expect(await turn).toMatchObject({ status: 'finished', reason: 'aborted' })
   expect(work).toHaveBeenCalledTimes(1)
   expect(states()).toEqual(['returned', 'skipped', 'skipped'])
 })

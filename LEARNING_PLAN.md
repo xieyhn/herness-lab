@@ -5,9 +5,9 @@
 ## 当前进度
 
 - [x] **环境初始化**　旧版已封存，保留 TypeScript、Antfu ESLint、VS Code、pnpm 和本地环境变量配置。已安装 `ai`、`@ai-sdk/deepseek`、`p-queue`、`zod` 和 `vitest`。当前入口为 [src/index.ts](./src/index.ts)。
-- **下一课**　第三阶段 3.6「工具授权与人工审批」。在工具执行前判断直接执行、拒绝或等待审批，保存审批决定并验证重启恢复。
-- **近期验收**　前两阶段和第三阶段 3.1 至 3.5 已完成，当前共 16 / 52 节主课。`pnpm typecheck`、`pnpm lint` 和 `git diff --check` 通过。移除进程中的 `DEEPSEEK_API_KEY` 后，Vitest 四个测试文件的 20 个用例全部通过。`pnpm start` 通过 DeepSeek Flash 查询虚构项目中的旧常量名，搜索无命中后找到并读取 `src/limits.ts`，核实第 2 行的并发数为 4。共 4 次模型请求，使用 3,442 Token。
-- **会话职责**　[Harness](./src/harness.ts) 提供会话管理和历史查询入口。[Runtime](./src/agent/runtime.ts) 在 `openSession` 中复用同一 ID 的打开请求，负责回收实例并跟踪独立的会话目录读写。每个 [Session](./src/agent/session.ts) 在内部创建 `new PQueue({ concurrency: 1 })`，串行执行 Turn 和模型切换。不同会话可并发工作。
+- **下一课**　第三阶段 3.7「副作用、幂等与中断恢复」。用模拟订单变更核对工具已开始、结果未入库的情况，避免重复执行。
+- **近期验收**　已完成 3.6，主课进度为 17 / 52。`pnpm typecheck`、`pnpm lint`、`git diff --check` 通过。移除进程中的 `DEEPSEEK_API_KEY` 后，Vitest 八个测试文件的 58 个用例全部通过。另用两个独立 Node 进程完成暂停与恢复，过期请求与重复恢复均被拒绝，数据库仅有一轮、两步和一次本地调用。`pnpm start` 使用 DeepSeek Flash，关闭并重开临时数据库后批准虚构订单 1002 的查询，1001 和 1002 分别返回已发货和待付款，1003 被拒绝。共 2 次模型请求，使用 1,045 Token。
+- **会话职责**　[Harness](./src/harness.ts) 提供会话管理和历史查询入口。[Runtime](./src/agent/runtime.ts) 让同一 ID 的并发打开与恢复请求共享一次会话读取，逐个核对请求并复用同一实例，负责回收实例并跟踪独立的会话目录读写。已打开的 [Session](./src/agent/session.ts) 按提交顺序将新轮次、审批恢复和模型切换加入同一条串行队列。不同会话可并发工作。
 - **模型与工具**　[模型装配](./src/models.ts) 提供 Flash 和 Pro 实例，[模型目录](./src/agent/model-catalog.ts) 按 `provider` 和 `modelId` 查找实例。[Harness](./src/harness.ts) 在创建会话和切换模型时解析 Profile，校验模型与工具，只保存选定的模型引用和会话归属。只有新建会话未指定模型时才采用默认值。每轮出队时重新解析 Profile，检查已选模型，组装本轮工具和快照。真实跨供应商兼容性留到第八阶段验收。
 
 ## 架构目标与验收
@@ -17,10 +17,10 @@
 | 责任 | 目标 |
 |---|---|
 | 宿主应用 | 验证调用者身份，确定其有权访问的会话范围。每个授权范围使用独立的 Harness 实例，配套独立或仅能访问该范围的 `SessionCatalog`。当前 SQLite 实现可访问整个库，不同授权范围须使用不同数据库文件。 |
-| Profile 装配与工具范围 | 宿主注册模型和工具，通过 `resolveProfile` 提供指令、模型选择范围和工具名。Harness 用同一份名单限制模型可见的工具和本地可执行的工具。修改名单从下一轮生效。宿主可取消当前轮次来阻止尚未开始的调用，已经执行的操作不会自动撤销。 |
+| Profile 装配与工具范围 | 宿主注册模型和工具，通过 `resolveProfile` 提供指令、模型选择范围和 `Profile.tools`。其中的键决定模型可见和本地可查找的工具，值为固定规则或按参数与业务上下文判定的函数。未列出的工具不可见，显式拒绝的工具仍可见。新轮次使用最新 Profile。审批恢复时重新解析当前资源和权限，沿用原轮次的模型、指令、工具范围和步数上限。宿主可取消当前执行以阻止后续调用，已执行的操作不会自动撤销。 |
 | 会话归属 | `profileId` 唯一标识宿主授权范围内的一份 Profile 及其业务资源归属。创建后不可切换，分支始终继承。改变角色或换到另一客户、项目或店铺时使用新的标识和会话，不能把原标识重新分配给其他资源。 |
 | Runtime 与 Session | 管理生命周期、取消和并发。会话隔离历史，轮次持有自己的补充输入，每一步记录实际使用的消息和结果。 |
-| 执行与业务策略 | 亲手实现 Agent Loop、上下文选择、工具调度、任务验收、Memory 策略和多 Agent 协作。逐次审批与恢复安排在 3.6。 |
+| 执行与业务策略 | 亲手实现 Agent Loop、上下文选择、工具调度、任务验收、Memory 策略和多 Agent 协作。审批按具体调用逐项处理，恢复前复核权限。 |
 | 通用基础设施 | 复用 AI SDK 的模型协议与流式解析、Zod 的参数校验、p-queue 的任务调度和 SQLite 的存储能力。按需评估 Tokenizer、MCP SDK 和 OpenTelemetry。 |
 
 通过以下场景检验可复用性。更换模型、业务或数据库时，应能保留 Runtime、Session、执行循环和工具调度的实现。
@@ -49,7 +49,7 @@
 让两段对话独立运行，能够在进程重启后继续同一任务。
 
 - [x] **1. 运行时与资源归属**　创建和关闭 Harness，显式传入依赖。分清应用共享资源、会话状态与当轮取消信号。
-- [x] **2. 会话历史与多轮对话**　`session.startTurn(prompt)` 返回带有 `result` 和 `steer` 的句柄，`await session.runTurn(prompt)` 直接取得完成的轮次。轮到本轮执行时，`executeTurn` 才加载模型与历史，保存结束状态后队列才能执行下一条命令。[Agent Loop](./src/agent/agent-loop.ts) 用 `runAgentLoop` 判断是否继续，`executeStep` 完成一次模型请求和相应的工具调用。
+- [x] **2. 会话历史与多轮对话**　`session.startTurn(prompt)` 返回带有 `result` 和 `steer` 的句柄，`await session.runTurn(prompt)` 返回 `finished` 或 `paused`。只有 `finished` 提供 `reason` 和 `text`，只有 `paused` 提供 `pause`。轮次出队后，[Session](./src/agent/session.ts) 的 `prepareTurnExecution` 分别准备新建或恢复所需的上下文，`executeTurn` 统一调用执行循环，保存结束或暂停状态后释放队列。[Agent Loop](./src/agent/agent-loop.ts) 用 `runAgentLoop` 判断是否继续，`executeStep` 完成一次模型请求，随后按调用计划执行工具或暂停等待审批。
 - [x] **3. Inbox 与运行期间的输入**　普通提问按提交顺序开启独立轮次。补充只进入目标轮次的下一步，按实际顺序还原工具结果和补充。验证取消、失败、步数耗尽、旧轮次迟到的补充和新提问，未使用的内容不跨轮执行。
 - [x] **4. SQLite 持久化与恢复**　以 SQLite 为唯一持久化来源。按恢复所需的粒度记录轮次、步骤、输入和工具结果，恢复派生状态。区分已进入步骤和未使用的补充，识别未结束的轮次及结果未知的操作，避免盲目重放。
 - [x] **5. 会话管理**　通过 Harness 创建、列出和打开会话。`harness.renameSession(id, title)` 和 `harness.getTurns(id)` 直接访问存储，无需打开会话或等待执行队列。历史只包含已结束轮次。调用 `harness.releaseSession(id)` 时，Runtime 调用实例内部的 `dispose()` 停止接收新命令，等 `queue.onIdle()` 完成后移除缓存并保留持久化数据。回收期间的打开请求等待回收完成后共用新实例。
@@ -57,7 +57,7 @@
 
 ### 会话存储重构
 
-使用原生 SQL 和 SQLite，公开读写接口返回 Promise。当前入口使用 `:memory:`，跨连接恢复验收使用独立的临时数据库文件。学习库以当前表结构为准，不迁移旧数据或兼容旧表。V1 归档独立保留。
+使用原生 SQL 和 SQLite，公开读写接口返回 Promise。当前入口和跨连接恢复验收均使用独立的临时数据库文件。学习库以当前表结构为准，不迁移旧数据或兼容旧表。V1 归档独立保留。
 
 - [x] **2.6.1 存储接口与 SQLite 实现分离**　运行核心定义[存储接口](./src/agent/store.ts)。[SQLite 会话目录](./src/storage/sqlite-catalog.ts) 创建会话时接收 `ModelRef` 和 `profileId`，提供创建、列出、改名、分支、读取历史和打开操作。[单会话存储](./src/storage/sqlite-session.ts) 绑定会话 ID 和 `profileId`，负责更新模型、加载执行上下文和记录轮次。SQLite 在写入时检查其他实例可能已改变的状态。
 - [x] **2.6.2 异步持久化与并发控制（上）**　轮次记录与结束写入返回 Promise。固定本步领取的 Inbox 消息，提交成功后再确认。验证等待期间的补充与取消、工具开始记录失败时禁止执行、整轮写入完成后再通知调用方。
@@ -66,15 +66,17 @@
 - [x] **2.6.4 事务与增量写入（上）**　区分未结束轮次和未确认的工具结果。把第一步和轮次的模型与指令快照一起提交，后续步骤与本步补充消息一起提交。验证写入中途失败时整批回滚，提交成功后才确认领取。
 - [x] **2.6.4 事务与增量写入（中）**　按调用顺序记录本地工具的开始、返回与跳过，保存供应商响应和步骤用量。检查未完成步骤和未确认工具后再结束轮次，验证工具执行前后的短事务、取消和用量查询。
 - [x] **2.6.4 事务与增量写入（下）**　还原会话历史并复用 2.6.3 的目录。切换适配器时一起移除旧建表、事件数组、整轮序列化、历史与标题查询，保留运行时的进度通知。验证进程中断、跨进程恢复、消息顺序、模型、指令和工具结果。最后更新入口并检查完整流程。
-- [x] **2.6.5 执行流程与存储职责整理**　[Agent Loop](./src/agent/agent-loop.ts) 记录步骤开始，写入成功后确认本步补充。[模型请求](./src/agent/model-request.ts) 从 SDK 的 `toolCalls` 中排除供应商执行的调用和消息中已有结果的调用，返回 `modelResult` 和 `pendingCalls`。先保存模型请求结果、用量和调用计划，再将同一份 `pendingCalls` 交给[本地工具调度器](./src/agent/tools.ts)。暂不支持的动态调用记录为 `skipped` 并回传错误结果。实时执行和[历史恢复](./src/storage/sqlite-history.ts)共用[消息组装逻辑](./src/agent/messages.ts)，将 `modelMessages` 与本地工具结果合并为 `outputMessages`。流式通知失败时停用本轮订阅并发出警告，轮次继续执行。
+- [x] **2.6.5 执行流程与存储职责整理**　[Agent Loop](./src/agent/agent-loop.ts) 记录步骤开始，写入成功后确认本步补充。[模型请求](./src/agent/model-request.ts) 从 SDK 的 `toolCalls` 中排除供应商执行的调用和消息中已有结果的调用，返回 `model` 和 `toolCallsToPlan`。运行时把 `toolCallsToPlan` 转为带有权限判定的 `toolCallPlans`，与模型响应及用量一起保存。无需等待审批时，将同一份计划交给[本地工具调度器](./src/agent/tools.ts)。暂不支持的动态调用记录为 `skipped` 并回传错误结果。实时执行和[历史恢复](./src/storage/sqlite-history.ts)都将模型调用保留在 `step.model`，本地工具结果保留在 `step.localToolResults`。`responded` 提供 SDK 消息和结束原因，`aborted` 与 `request-failed` 保留已生成的文本。构造上下文时[按需组装消息](./src/agent/messages.ts)。流式通知失败时停用本轮订阅并发出警告，轮次继续执行。
 
 #### 会话记录与恢复规则
 
-- **会话与轮次**　`sessions` 保存固定的 `profile_id`、当前模型的 `model_provider` 和 `model_id`、标题和时间。每轮在同一读事务中核对会话归属，读取模型与历史。切换模型时写入条件包含原 `profile_id`，避免异步解析期间归属变化导致误写。模型未注册时仍可查看历史和切换模型。首步写入时核对会话归属、供应商、模型 ID 和最后轮次 ID，冲突时拒绝过期请求。`turns` 保存本轮实际使用的模型、`instructions` 和 `tool_names_json`，具体调用和结果保存在 `tool_calls`。自动标题读取首轮用户消息，手动标题优先。
+- **会话与轮次**　`sessions` 保存固定的 `profile_id`、当前模型的 `model_provider` 和 `model_id`、标题和时间。每轮在同一读事务中核对会话归属，读取模型与历史。切换模型时写入条件包含原 `profile_id`，避免异步解析期间归属变化导致误写。模型未注册时仍可查看历史和切换模型。首步写入时核对会话归属、供应商、模型 ID 和最后轮次 ID，冲突时拒绝过期请求。`turns` 保存本轮实际使用的模型、`instructions`、`max_steps` 和 `tool_policies_json`，具体调用和结果保存在 `tool_calls`。自动标题读取首轮用户消息，手动标题优先。
 - **列表排序**　创建会话或分支时初始化三个时间字段。保留创建时间 `created_at`，标题或模型实际变化时更新 `updated_at`。按 `last_activity_at` 降序列出会话。Session 在接收新提问或 Inbox 成功入队时直接调用 `SessionStore.recordActivity`，独立于命令队列和轮次事务。写入失败仅告警，回收时不单独等待。被拒绝的补充、模型生成和工具执行不改变排序。
 - **历史顺序**　按 `turn_no`、`step_no`、各表的 `position` 还原历史。首步写入时读取当前会话可见的末轮，按轮次编号递增，用末轮 ID 检查并发冲突。新会话从第 1 轮开始，分支从继承的最后一轮继续编号。
-- **完成与恢复**　`turns.reason IS NULL` 表示尚未结束，部分唯一索引限制每个会话至多一条此类记录。轮次未结束时禁止切换模型。步骤需要有模型结束原因或中断原因，所有本地调用都要有结果。轮次结束时只提交结束原因、最终文本和未使用补充数量。
-- **消息与工具**　模型响应、用量和本地调用计划在同一事务中保存。工具从 `planned` 进入 `started` 后才允许执行，结果记为 `returned` 或 `skipped`。未执行的调用也可以直接从 `planned` 进入 `skipped`。重启后区分尚未执行和已开始但结果未知的调用，未完成轮次暂停核对，禁止自动重放。供应商或 SDK 已处理的结果保留在原始消息中，本地结果按调用顺序从 `tool_calls` 还原。`getTurns()` 在步骤详情的 `localCalls` 中返回本地调用 ID、名称和最终状态。模型上下文只接收相应的消息，不包含这些详情字段。
+- **完成与恢复**　`turns.reason IS NULL` 表示尚未结束，部分唯一索引限制每个会话至多一条此类记录。轮次未结束时禁止切换模型。步骤需要有模型结束原因或中断原因，所有本地调用都要有结果。等待审批时关闭该轮 Inbox，未使用的补充不再进入恢复后的步骤，数量随暂停持久化。轮次结束时保存结束原因、最终文本和累计未使用补充数量。
+- **消息与工具**　模型响应、用量、调用计划、暂停原因与审批请求在同一事务中保存。策略拒绝的调用直接记为 `skipped`，其他调用从 `planned` 进入 `started` 后才允许执行，也可在启动前跳过。最终结果记为 `returned` 或 `skipped`。重启后可从存储中区分等待审批、尚未执行和已经启动但结果未知的调用，禁止自动重放。供应商或 SDK 已处理的结果保留在原始消息中，本地结果按调用顺序从 `tool_calls` 还原。`getTurns()` 在步骤详情的 `localCalls` 中返回本地调用 ID、名称和最终状态。模型上下文只接收相应的消息，不包含内部策略原因。
+- **审批与恢复**　`tool_policies_json` 保存每个工具的初始固定权限或 `dynamic` 标记，公开的 `toolNames` 从键名派生。动态函数、资源和凭据只存在于宿主。恢复时限制在原名单与当前名单的交集，固定拒绝和固定审批要求持续有效。新调用按当前动态规则逐次判定，已批准的请求仅对应原调用和参数。原调用被拒绝、权限被撤销或原先允许但现在需要审批时，跳过该次调用。参数必须能无损保存为 JSON，宿主需保持同一工具名的参数语义和同一 Profile 的资源归属稳定。
+- **接手与中断**　原模型不可用、权限复核期间取消恢复请求、接手事务失败时，保留原暂停。接手后按正常执行路径检查取消。若接手后进程中断，未完成轮次阻止自动重放，已经开始但结果未知的操作留到 3.7 核对。
 
 ### 会话分支
 
@@ -90,12 +92,15 @@
   - [x] **运行时与应用装配**　持久化和执行循环共用同一份轮次快照。`createSession` 接收未注册的模型时拒绝创建会话。Profile 更新后，原会话与分支的新轮次使用最新指令和工具范围，历史记录保持原样。
   - [x] **调用与验收**　[工具调度器](./src/agent/tools.ts) 在写入 `started` 前和写入成功后分别检查取消状态。写入失败时不执行工具。未执行的调用记为 `skipped`，执行函数返回业务错误时记为 `returned`。SDK 或供应商已处理的调用不重复调度。
   - [x] **参数与异常响应**　SDK 按声明解析参数一次，工具使用已记录的参数。同一步内出现重复调用 ID 时，保留正文和用量，以 `request-failed` 结束本轮，不执行本步的本地工具。后续轮次仍可正常开始。
-- [x] **2. 动态解析 Profile（上）**　创建会话时保存 `profileId` 和初始模型。每轮出队后调用一次 `resolveProfile`，整轮共用同一份指令、模型和工具集合。已验证同轮稳定、下轮更新、名单外工具不执行、分支与重开保留归属，以及停用后仍可读取历史。
+- [x] **2. 动态解析 Profile（上）**　创建会话时保存 `profileId` 和初始模型。每轮出队后调用一次 `resolveProfile`，在本次执行期间共用同一份指令、模型和工具集合。审批恢复时按 3.6 复核。已验证同轮稳定、下轮更新、名单外工具不执行、分支与重开保留归属，以及停用后仍可读取历史。
 - [x] **2. 泛型业务上下文与工具执行（下）**　宿主按 `profileId` 提供业务资源。[Harness](./src/harness.ts) 在轮次出队后将资源、会话 ID、`profileId` 和取消信号交给[工具目录](./src/agent/tool-catalog.ts)，绑定到本轮执行函数。并发会话分别读取各自的[工作区](./src/workspace.ts)中的项目配置或查询不同店铺的[同号订单](./src/tools/orders.ts)。重开和分支保留归属。宿主撤销资源映射后，新轮次在模型请求前被拒绝，历史仍可读取。
-- [x] **3. 运行时自动化回归测试**　`pnpm test` 使用[模拟模型](./tests/model.ts)和隔离的 SQLite 数据库运行 Vitest。[工具调度用例](./tests/tools.test.ts)覆盖参数只转换一次、重复 ID、名单外工具、取消和写入失败，核对实际调用、记录和后续模型输入。[资源与恢复用例](./tests/resources.test.ts)覆盖 Profile 更新与失效、项目和订单隔离、重开与分支。
+- [x] **3. 运行时自动化回归测试**　`pnpm test` 使用[模拟模型](./tests/model.ts)和隔离的 SQLite 数据库运行 Vitest。[工具调度用例](./tests/tools.test.ts)覆盖参数只转换一次、重复 ID、名单外工具、取消和写入失败，验证工具复用返回对象时，实时结果、历史记录和后续模型输入仍保留每次调用的值。[资源与恢复用例](./tests/resources.test.ts)覆盖 Profile 更新与失效、项目和订单隔离、重开与分支。
 - [x] **4. 工具分组与并发执行**　[工具目录](./src/agent/tool-catalog.ts)默认采用 `exclusive`。[执行模块](./src/agent/tools.ts)在每个 Step 内按调用顺序合并连续的 `parallel` 工具，每个独占调用单独成组。组间串行，组内用 PQueue 按 `maxConcurrentTools` 限流，默认每个 Session 最多并发 4 个工具，不同 Session 独立执行。[并发测试](./tests/concurrency.test.ts)验证组内补位、独占顺序、会话隔离、排队取消、保存失败后的收尾，以及结果按原顺序回传和恢复。
 - [x] **5. 受限读取与搜索**　宿主按 Profile 提供[工作区](./src/workspace.ts)，负责枚举可访问的相对路径和逐行读取。[文件工具](./src/tools/files.ts)用 `find_files` 匹配路径、`search_text` 搜索字面量、`read_file` 按行读取。每次返回的文本最多 16 KiB，`count` 表示返回的条目数，`clipped` 表示是否触发文本截断。[工作区测试](./tests/workspace.test.ts)覆盖访问范围、取消、输出限制和模型收到拒绝后在同轮改查可用文件。
-- [ ] **6. 工具授权与人工审批**　对本轮可用工具的具体调用，按身份、资源和参数决定直接执行、拒绝或等待人工审批。`pendingCalls` 仅表示尚待调度的调用。持久化审批请求、决定和对应调用，重启后能找回待审批项。等待时不持有事务，不写入 `started`。批准后复核权限和取消状态，拒绝、撤权或仍在等待时均不触发 `execute`。
+- [x] **6. 工具授权与人工审批**　对本轮可用工具的具体调用，按身份、资源和参数决定直接执行、拒绝或等待人工审批。`toolCallsToPlan` 仅表示仍需判定的调用。持久化审批请求、决定和对应调用，重启后能找回待审批项。等待时不持有事务，不写入 `started`。批准后复核权限和取消状态，拒绝、撤权或仍在等待时均不触发 `execute`。
+  - [x] **上 · 逐次判定与整步暂停**　[调用计划](./src/agent/tool-plan.ts)使用已解析的参数逐次判定。[记录器](./src/storage/sqlite-recorder.ts)在同一事务中保存本步响应和[各次调用及审批请求](./src/storage/sqlite-tools.ts)。任一调用需要审批时，返回 `paused`，本步所有工具均未启动。已验证同一步多项审批、权限检查异常、判定中取消与审批写入失败时的回滚。
+  - [x] **中 · 查询、答复与取消审批**　[Runtime](./src/agent/runtime.ts) 的 `getStepApprovalDetails(sessionId)` 查询当前暂停步骤的审批详情 `StepApprovalDetails`，无审批暂停时返回 `null`。`calls` 按原顺序包含该步骤的所有本地调用，只有 `ask` 调用带 `approvalRequest`。`hasPendingApproval` 筛选 `approvalRequest?.decision === null` 的调用，已答复的请求保留审批记录。`decideApproval(sessionId, { id, decision, decidedBy, comment? })` 只记录一项决定，由宿主认证审批人，拒绝跨会话、重复和迟到的答复。`cancelTurn({ sessionId, turnId, stepNo })` 在一个事务内跳过未执行调用并以 `aborted` 结束该轮。关闭 Harness 保留暂停状态。见[审批测试](./tests/approvals.test.ts)。
+  - [x] **下 · 恢复原轮次**　`resumeTurn` 和 `cancelTurn` 使用 `PausedTurnRef`（`sessionId`、`turnId`、`stepNo`）定位暂停步骤，可直接传入 `turn.pause` 或查询到的 `StepApprovalDetails`。答复齐全后显式调用 `resumeTurn(ref, options?)`。[会话](./src/agent/session.ts)在原队列内按 `recordedToolCalls` 逐项复核权限。[SQLite](./src/storage/sqlite-approvals.ts) 的 `claimPausedStep` 在短写事务中核对原步骤、调用和审批答复，只允许一个执行方接手。执行循环先还原本轮已完成的 `completedSteps`，再为 `pausedStep` 补齐本地工具结果。复用原模型响应、分支历史、已转换参数和剩余步数，不重复请求或转换。新步骤仍可再次暂停。见[恢复测试](./tests/resume.test.ts)。
 - [ ] **7. 副作用、幂等与中断恢复**　在首次修改真实文件前，用模拟订单变更演练写入生效但结果尚未入库时的中断。使用稳定的业务操作标识查询外部结果，区分已生效、确定未生效和仍未知。确认结果后能结束未完成轮次并继续会话。重复提交不得重复变更，结果未知时保持暂停，不自动重放。
 - [ ] **8. 文件修改与核对**　先读后改，检查预期版本，避免覆盖其他改动。核对文件实际差异与用户授权的范围，验证写入后中断不会重复修改。
 - [ ] **9. 命令执行与进程生命周期**　运行获准的项目检查，控制程序、参数、环境和目录。记录退出码及有限输出，取消或超时时核对子进程退出和资源释放。

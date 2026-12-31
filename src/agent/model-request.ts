@@ -2,32 +2,42 @@ import type { FinishReason, LanguageModelUsage, ModelMessage, streamText, ToolSe
 import type { ResponseMessage } from './messages.ts'
 import { AISDKError, APICallError } from 'ai'
 
-type Interruption = 'aborted' | 'request-failed'
-
 export type Generate<Tools extends ToolSet> = (
   messages: ModelMessage[],
   signal: AbortSignal,
 ) => ReturnType<typeof streamText<Tools>>
 
-export type ModelRequestSummary = {
+interface ModelCallBase {
   inputCount: number
   text: string
-} & (
-  | { finishReason: FinishReason, usage: LanguageModelUsage }
-  | {
-    finishReason: null
-    usage: LanguageModelUsage | null
-    interruption: Interruption
-    httpStatus: number | undefined
-  }
-)
-
-export type ModelRequestResult = ModelRequestSummary & {
-  modelMessages: ResponseMessage[]
 }
 
+export interface ModelCallResponded extends ModelCallBase {
+  status: 'responded'
+  finishReason: FinishReason
+  usage: LanguageModelUsage
+  messages: ResponseMessage[]
+}
+
+interface ModelCallAborted extends ModelCallBase {
+  status: 'aborted'
+  usage?: LanguageModelUsage
+}
+
+interface ModelCallFailed extends ModelCallBase {
+  status: 'request-failed'
+  usage?: LanguageModelUsage
+  httpStatus?: number
+}
+
+export type ModelCall = ModelCallResponded | ModelCallAborted | ModelCallFailed
+
+export type ModelCallOutcome<Tools extends ToolSet>
+  = { model: ModelCallResponded, toolCallsToPlan: TypedToolCall<Tools>[] }
+    | { model: ModelCallAborted | ModelCallFailed, toolCallsToPlan: [] }
+
 // SDK 会将参数错误等失败也写成 tool-result，仅检查 toolResults 会漏掉这些调用。
-function collectAnsweredCallIds(modelMessages: ResponseMessage[]) {
+function collectAnsweredCallIds(modelMessages: ResponseMessage[]): Set<string> {
   const answeredIds = new Set<string>()
 
   for (const message of modelMessages) {
@@ -48,46 +58,39 @@ export async function requestModel<Tools extends ToolSet>(
   generate: Generate<Tools>,
   signal: AbortSignal,
   onText: (delta: string) => void,
-): Promise<{ modelResult: ModelRequestResult, pendingCalls: TypedToolCall<Tools>[] }> {
+): Promise<ModelCallOutcome<Tools>> {
   const inputCount = messages.length
   let text = ''
 
-  function interrupted(
-    interruption: Interruption,
-    { error, usage }: { error?: unknown, usage?: LanguageModelUsage } = {},
-  ) {
-    const modelMessages: ResponseMessage[] = []
-
-    if (text)
-      modelMessages.push({ role: 'assistant', content: text })
-
-    const modelResult: ModelRequestResult = {
-      inputCount,
-      modelMessages,
-      text,
-      finishReason: null,
-      usage: usage ?? null,
-      interruption,
-      httpStatus: APICallError.isInstance(error)
-        ? error.statusCode
-        : undefined,
+  function aborted(): ModelCallOutcome<Tools> {
+    return {
+      model: { status: 'aborted', inputCount, text },
+      toolCallsToPlan: [],
     }
+  }
 
-    return { modelResult, pendingCalls: [] }
+  function failed({ error, usage }: { error?: unknown, usage?: LanguageModelUsage }): ModelCallOutcome<Tools> {
+    const model: ModelCallFailed = { status: 'request-failed', inputCount, text }
+    if (usage)
+      model.usage = usage
+    if (APICallError.isInstance(error) && error.statusCode !== undefined)
+      model.httpStatus = error.statusCode
+
+    return { model, toolCallsToPlan: [] }
   }
 
   if (signal.aborted)
-    return interrupted('aborted')
+    return aborted()
 
   try {
     const generation = generate(messages, signal)
 
     for await (const part of generation.stream) {
       if (signal.aborted || part.type === 'abort')
-        return interrupted('aborted')
+        return aborted()
 
       if (part.type === 'error')
-        return interrupted('request-failed', { error: part.error })
+        return failed({ error: part.error })
 
       if (part.type === 'text-delta') {
         text += part.text
@@ -96,7 +99,7 @@ export async function requestModel<Tools extends ToolSet>(
     }
 
     if (signal.aborted)
-      return interrupted('aborted')
+      return aborted()
 
     const result = await generation.finalStep
     text = result.text
@@ -107,33 +110,34 @@ export async function requestModel<Tools extends ToolSet>(
       process.emitWarning('同一步内的工具调用 ID 重复，已停止本轮，未执行本步的本地工具', {
         code: 'AGENT_DUPLICATE_TOOL_CALL_ID',
       })
-      return interrupted('request-failed', { usage: result.usage })
+      return failed({ usage: result.usage })
     }
 
     const modelMessages = result.response.messages
     const answeredIds = collectAnsweredCallIds(modelMessages)
-    const pendingCalls = calls.filter(call =>
+    const toolCallsToPlan = calls.filter(call =>
       !call.providerExecuted && !answeredIds.has(call.toolCallId),
     )
 
     return {
-      modelResult: {
+      model: {
+        status: 'responded',
         inputCount,
-        modelMessages,
+        messages: modelMessages,
         text,
         finishReason: result.finishReason,
         usage: result.usage,
       },
-      pendingCalls,
+      toolCallsToPlan,
     }
   }
   catch (error) {
     if (signal.aborted)
-      return interrupted('aborted')
+      return aborted()
 
     if (!AISDKError.isInstance(error))
       throw error
 
-    return interrupted('request-failed', { error })
+    return failed({ error })
   }
 }

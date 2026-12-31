@@ -1,14 +1,14 @@
-import type { ToolResultPart, ToolSet, TypedToolCall } from 'ai'
-import type { ModelRequestResult } from './model-request.ts'
+import type { ToolResultPart } from 'ai'
 import type { RecordProgress, ToolProgress } from './store.ts'
 import type { GetTool, ToolExecutionMode } from './tool-catalog.ts'
+import type { ToolCallPlan } from './tool-plan.ts'
 import PQueue from 'p-queue'
+import { deniedOutput } from './tool-plan.ts'
 
-interface LocalToolBatch<Tools extends ToolSet> {
-  calls: TypedToolCall<Tools>[]
+interface LocalToolBatch {
+  toolCallPlans: ToolCallPlan[]
   maxConcurrentTools: number
-  finishReason: ModelRequestResult['finishReason']
-  getTool: GetTool<Tools>
+  getTool: GetTool
   signal: AbortSignal
   record: RecordProgress
 }
@@ -33,7 +33,7 @@ interface ToolTask {
   run: () => Promise<ToolResultPart>
 }
 
-function groupToolCalls(tasks: ToolTask[]) {
+function groupToolCalls(tasks: ToolTask[]): ToolTask[][] {
   const groups: ToolTask[][] = []
 
   for (const task of tasks) {
@@ -48,17 +48,23 @@ function groupToolCalls(tasks: ToolTask[]) {
   return groups
 }
 
-export async function runLocalTools<Tools extends ToolSet>(batch: LocalToolBatch<Tools>) {
-  const { calls, finishReason, getTool, maxConcurrentTools, signal, record } = batch
+export async function runLocalTools(batch: LocalToolBatch): Promise<ToolResultPart[]> {
+  const {
+    toolCallPlans,
+    getTool,
+    maxConcurrentTools,
+    signal,
+    record,
+  } = batch
 
-  if (!calls.length)
+  if (!toolCallPlans.length)
     return []
 
   const queue = new PQueue({ concurrency: maxConcurrentTools })
 
   let failed = false
 
-  function planCall(call: TypedToolCall<Tools>): ToolTask {
+  function createTask({ call, decision }: ToolCallPlan): ToolTask {
     const { toolCallId, toolName } = call
 
     async function finish({ outcome, output }: ToolCompletion): Promise<ToolResultPart> {
@@ -77,25 +83,28 @@ export async function runLocalTools<Tools extends ToolSet>(batch: LocalToolBatch
       }
     }
 
-    function skip(reason: string): ToolTask {
+    if (decision.action === 'deny') {
       return {
         executionMode: 'exclusive',
-        run: () => finish(skipped(reason)),
+
+        run: async () => ({
+          type: 'tool-result',
+          toolCallId,
+          toolName,
+          output: deniedOutput(),
+        }),
       }
     }
 
-    if (finishReason !== 'tool-calls')
-      return skip(`模型以 ${finishReason} 结束，本次调用未执行`)
-
-    if (call.dynamic)
-      return skip('当前不支持动态工具调用')
+    if (decision.action !== 'allow')
+      throw new Error('调用尚不可执行')
 
     const tool = getTool(call.toolName)
 
     if (!tool)
-      return skip('本轮未提供该工具')
+      throw new Error('已计划的工具不可用')
 
-    function stopped() {
+    function stopped(): Promise<ToolResultPart> {
       return finish(skipped(signal.aborted ? '用户已停止' : '同一步的其他调用失败'))
     }
 
@@ -111,14 +120,14 @@ export async function runLocalTools<Tools extends ToolSet>(batch: LocalToolBatch
         if (signal.aborted || failed)
           return stopped()
 
-        const output = await tool.execute(call.input)
+        const output = structuredClone(await tool.execute(call.input))
 
         return finish({ outcome: 'returned', output })
       },
     }
   }
 
-  async function runTask(task: ToolTask) {
+  async function runTask(task: ToolTask): Promise<ToolResultPart> {
     try {
       return await task.run()
     }
@@ -128,7 +137,7 @@ export async function runLocalTools<Tools extends ToolSet>(batch: LocalToolBatch
     }
   }
 
-  const groups = groupToolCalls(calls.map(planCall))
+  const groups = groupToolCalls(toolCallPlans.map(createTask))
 
   const settled: PromiseSettledResult<ToolResultPart>[] = []
 

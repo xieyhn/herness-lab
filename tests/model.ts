@@ -6,12 +6,12 @@ export function toolModel(toolName: string, input: object = {}, duplicateId = fa
   ], duplicateId)
 }
 
-interface ModelCall {
+interface MockToolCall {
   toolName: string
   input: object
 }
 
-export function batchModel(requests: ModelCall[], duplicateId = false) {
+export function batchModel(requests: MockToolCall[], duplicateId = false) {
   return scriptedModel(prompt => prompt.at(-1)?.role === 'tool'
     ? []
     : requests, duplicateId)
@@ -19,7 +19,7 @@ export function batchModel(requests: ModelCall[], duplicateId = false) {
 
 type Prompt = MockLanguageModelV4['doStreamCalls'][number]['prompt']
 
-export function scriptedModel(select: (prompt: Prompt) => ModelCall[], duplicateId = false) {
+export function scriptedModel(select: (prompt: Prompt) => MockToolCall[], duplicateId = false) {
   let sequence = 0
   return new MockLanguageModelV4({
     async doStream({ prompt }) {

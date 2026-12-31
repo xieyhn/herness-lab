@@ -1,6 +1,6 @@
 import type { UserModelMessage } from 'ai'
 
-type Delivery
+export type Delivery
   = | { status: 'included', step: number }
     | { status: 'unused' }
 
@@ -13,7 +13,7 @@ export function createTurnInbox() {
   const pending: PendingMessage[] = []
   let activeSignal: AbortSignal | undefined
 
-  function tryEnqueue(text: string) {
+  function tryEnqueue(text: string): Promise<Delivery> | undefined {
     if (!activeSignal || activeSignal.aborted)
       return
 

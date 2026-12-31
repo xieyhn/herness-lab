@@ -1,5 +1,8 @@
-import type { StaticToolCall, ToolResultPart, ToolSet } from 'ai'
+import type { ToolResultPart } from 'ai'
 import type z from 'zod'
+import type { TurnSnapshot } from './store.ts'
+import type { PolicyResult, ToolPolicies } from './tool-plan.ts'
+import { normalizeDecision } from './tool-plan.ts'
 
 export type ToolOutput = ToolResultPart['output']
 
@@ -13,6 +16,7 @@ export interface ToolContext<Resource> {
 }
 
 interface LocalTool<Input> {
+  decide: (input: Input) => Promise<PolicyResult>
   executionMode: ToolExecutionMode
   execute: (input: Input) => Promise<ToolOutput>
 }
@@ -20,6 +24,10 @@ interface LocalTool<Input> {
 interface ToolDeclaration<Input> {
   description: string
   inputSchema: z.core.$ZodType<Input>
+}
+
+export type ToolInputs<Tools extends Record<string, { inputSchema: z.core.$ZodType }>> = {
+  [K in keyof Tools]: z.output<Tools[K]['inputSchema']>
 }
 
 type ToolDefinition<Input, Resource> = ToolDeclaration<Input> & {
@@ -43,9 +51,7 @@ export type ToolDefinitions<Inputs, Resource> = {
   [Name in keyof Inputs]: ToolDefinition<Inputs[Name], Resource>
 }
 
-export type GetTool<Tools extends ToolSet> = <Name extends keyof Tools & string>(
-  name: Name,
-) => LocalTool<StaticToolCall<Pick<Tools, Name>>['input']> | undefined
+export type GetTool = (name: string) => LocalTool<unknown> | undefined
 
 export function createToolCatalog<Inputs extends Record<string, unknown>, Resource>(
   tools: ToolDefinitions<Inputs, Resource>,
@@ -71,38 +77,67 @@ export function createToolCatalog<Inputs extends Record<string, unknown>, Resour
     }
   }
 
-  function validateTools(names: (keyof Inputs & string)[]) {
-    if (new Set(names).size !== names.length)
-      throw new Error('Profile 重复声明了同一个工具')
+  type Policies = ToolPolicies<Inputs, Resource>
 
-    for (const name of names) {
-      if (!name.trim() || !Object.hasOwn(registered, name))
-        throw new Error('Profile 引用了未注册的工具')
+  function validateTools(policies: Policies) {
+    for (const name of Object.keys(policies)) {
+      if (!name.trim() || !Object.hasOwn(registered, name) || !policies[name])
+        throw new Error('Profile 引用了未注册的工具或缺少权限规则')
     }
   }
 
-  function selectTools<Name extends keyof Inputs & string>(
-    names: Name[],
-    context: ToolContext<Resource>,
-  ) {
-    validateTools(names)
+  function selectTools(policies: Policies, context: ToolContext<Resource>, original?: TurnSnapshot['toolPolicies']) {
+    validateTools(policies)
 
-    const modelTools: { [K in Name]: ToolDeclaration<Inputs[K]> } = Object.create(null)
+    const rules = { ...policies }
+    const toolPolicies: TurnSnapshot['toolPolicies'] = Object.create(null)
+    const modelTools: { [K in keyof Inputs]: ToolDeclaration<Inputs[K]> } = Object.create(null)
 
-    for (const name of names)
+    for (const name in rules) {
+      if (!Object.hasOwn(rules, name) || (original && !Object.hasOwn(original, name)))
+        continue
+
+      const rule = rules[name]
+      if (typeof rule === 'function') {
+        toolPolicies[name] = 'dynamic'
+      }
+      else if (rule) {
+        rules[name] = normalizeDecision(rule)
+        toolPolicies[name] = rules[name].action
+      }
+
       modelTools[name] = registered[name].declaration
+    }
 
-    function getTool<K extends Name>(name: K): LocalTool<Inputs[K]> | undefined {
+    const getTool: GetTool = (name) => {
       if (!Object.hasOwn(modelTools, name))
         return
 
+      const rule = rules[name]
+      const tool = registered[name]
+      if (!rule || !tool)
+        return
+
       return {
-        executionMode: registered[name].executionMode,
-        execute: input => registered[name].execute(input, context),
+        executionMode: tool.executionMode,
+
+        async decide(input) {
+          // 原轮次的固定限制在恢复后的新步骤中仍然生效。
+          if (original?.[name] === 'deny')
+            return 'deny'
+          const current = typeof rule === 'function'
+            ? await rule(structuredClone(input) as Inputs[string], context)
+            : rule
+          if (original?.[name] === 'ask' && normalizeDecision(current).action === 'allow')
+            return 'ask'
+          return current
+        },
+
+        execute: input => tool.execute(input as Inputs[string], context),
       }
     }
 
-    return { modelTools, getTool }
+    return { modelTools, getTool, toolPolicies }
   }
 
   return { validateTools, selectTools }

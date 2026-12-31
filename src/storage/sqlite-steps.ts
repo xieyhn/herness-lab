@@ -27,7 +27,8 @@ export function createSqliteStepWriter(
       model_provider,
       model_id,
       instructions,
-      tool_names_json
+      max_steps,
+      tool_policies_json
     )
     SELECT
       s.id,
@@ -36,7 +37,8 @@ export function createSqliteStepWriter(
       s.model_provider,
       s.model_id,
       :instructions,
-      :toolNames
+      :maxSteps,
+      :toolPolicies
     FROM sessions s
     LEFT JOIN latest ON TRUE
     WHERE s.id = :sessionId
@@ -51,6 +53,7 @@ export function createSqliteStepWriter(
     FROM turns t
     WHERE t.id = :turnId
       AND t.reason IS NULL
+      AND :stepNo <= t.max_steps
       AND (
         :stepNo = 1
         OR EXISTS (
@@ -59,6 +62,7 @@ export function createSqliteStepWriter(
           WHERE s.turn_id = t.id
             AND s.step_no = :stepNo - 1
             AND s.finish_reason IS NOT NULL
+            AND s.pause_reason IS NULL
             AND NOT EXISTS (
               SELECT 1
               FROM tool_calls c
@@ -88,7 +92,8 @@ export function createSqliteStepWriter(
       provider: snapshot.model.provider,
       modelId: snapshot.model.modelId,
       instructions: snapshot.instructions,
-      toolNames: JSON.stringify(snapshot.toolNames),
+      maxSteps: snapshot.maxSteps,
+      toolPolicies: JSON.stringify(snapshot.toolPolicies),
     })
 
     if (result.changes !== 1)

@@ -1,13 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ModelRef } from '../agent/model-catalog.ts'
-import type { SessionStore } from '../agent/store.ts'
+import type { ResumeTurnContext, SessionOpening, SessionStore, StartTurnContext, TurnRecorder } from '../agent/store.ts'
 import { modelRefSchema } from '../agent/model-catalog.ts'
 import { TurnConflictError } from '../agent/store.ts'
-import { loadTurnContext, readReadySession } from './sqlite-history.ts'
+import { loadResumeContext } from './sqlite-approvals.ts'
+import { loadStartContext, readSessionState } from './sqlite-history.ts'
 import { createSqliteTurnRecorder } from './sqlite-recorder.ts'
 
-export function openSqliteSession(db: DatabaseSync, id: string): SessionStore {
-  const { profileId } = readReadySession(db, id)
+export function openSqliteSession(db: DatabaseSync, id: string): SessionOpening {
+  const { profileId, assertCanOpen } = readSessionState(db, id)
 
   const updateActivity = db.prepare(`
     UPDATE sessions
@@ -15,11 +16,11 @@ export function openSqliteSession(db: DatabaseSync, id: string): SessionStore {
     WHERE id = :id AND profile_id = :profileId AND last_activity_at < :at
   `)
 
-  async function recordActivity(at: string) {
+  async function recordActivity(at: string): Promise<void> {
     updateActivity.run({ id, profileId, at })
   }
 
-  async function setModel(model: ModelRef) {
+  async function setModel(model: ModelRef): Promise<void> {
     const { provider, modelId } = modelRefSchema.parse(model)
     const result = db.prepare(`
       UPDATE sessions
@@ -43,13 +44,16 @@ export function openSqliteSession(db: DatabaseSync, id: string): SessionStore {
     throw new TurnConflictError('会话有未结束轮次，暂时不能切换模型')
   }
 
-  return {
+  const store: SessionStore = {
     id,
     profileId,
     recordActivity,
     setModel,
-    loadTurnContext: () => loadTurnContext(db, id, profileId),
-    prepareTurn: (message, snapshot, lastTurnId) =>
+    loadStartContext: (): Promise<StartTurnContext> => loadStartContext(db, id, profileId),
+    loadResumeContext: (ref): Promise<ResumeTurnContext> => loadResumeContext(db, id, profileId, ref),
+    createTurnRecorder: (message, snapshot, lastTurnId): TurnRecorder =>
       createSqliteTurnRecorder(db, id, profileId, message, snapshot, lastTurnId),
   }
+
+  return { store, assertCanOpen }
 }

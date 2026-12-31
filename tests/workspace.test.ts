@@ -1,5 +1,3 @@
-import type { Profile } from '../src/harness.ts'
-import type { ProjectWorkspace } from '../src/workspace.ts'
 import { Buffer } from 'node:buffer'
 import { linkSync, mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -152,11 +150,11 @@ it('模型收到读取拒绝后在同一轮改查可用文件，历史只保留�
     sessionCatalog: createSqliteSessionCatalog(db),
     models: [model],
     tools: fileTools,
-    async resolveProfile(): Promise<Profile<'read_file', ProjectWorkspace>> {
+    async resolveProfile() {
       return {
         resource,
         instructions: '查项目',
-        tools: ['read_file'],
+        tools: { read_file: 'allow' },
         defaultModel: model,
       }
     },
@@ -165,7 +163,7 @@ it('模型收到读取拒绝后在同一轮改查可用文件，历史只保留�
   try {
     const session = await h.createSession({ profileId: 'project' })
     const turn = await session.runTurn('查项目')
-    expect(turn.reason).toBe('stop')
+    expect(turn).toMatchObject({ status: 'finished', reason: 'stop' })
     const [saved] = await h.getTurns(session.id)
     assert.ok(saved)
     expect(saved.steps.map(step => step.localCalls.map(call => call.outcome))).toEqual([
@@ -173,14 +171,11 @@ it('模型收到读取拒绝后在同一轮改查可用文件，历史只保留�
       ['returned'],
       [],
     ])
-    expect(saved.steps[0]?.outputMessages.at(-1)).toMatchObject({
-      role: 'tool',
-      content: [
-        {
-          output: { type: 'error-text' },
-        },
-      ],
-    })
+    expect(saved.steps[0]?.localToolResults).toMatchObject([
+      {
+        output: { type: 'error-text' },
+      },
+    ])
     for (const record of [model.doStreamCalls, saved]) {
       const json = JSON.stringify(record)
       expect(json).toContain('export const answer = 42')

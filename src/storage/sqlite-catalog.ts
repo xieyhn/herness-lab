@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import z from 'zod'
 import { modelRefSchema } from '../agent/model-catalog.ts'
 import { automaticTitle, profileIdSchema } from '../agent/store.ts'
+import { cancelTurn, decideApproval, getStepApprovalDetails } from './sqlite-approvals.ts'
 import { readSqliteTurns } from './sqlite-history.ts'
 import { initializeSqliteSchema } from './sqlite-schema.ts'
 import { openSqliteSession } from './sqlite-session.ts'
@@ -118,6 +119,9 @@ export function createSqliteSessionCatalog(db: DatabaseSync): SessionCatalog {
     list,
     rename,
     getTurns: id => readSqliteTurns(db, id),
+    getStepApprovalDetails: id => getStepApprovalDetails(db, id),
+    decideApproval: (id, reply) => decideApproval(db, id, reply),
+    cancelTurn: ref => cancelTurn(db, ref),
     open: async id => openSqliteSession(db, id),
   }
 }
