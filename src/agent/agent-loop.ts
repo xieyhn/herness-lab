@@ -1,15 +1,16 @@
-import type { FinishReason, ModelMessage, ToolResultPart, ToolSet, UserModelMessage } from 'ai'
+import type { ModelMessage, ToolResultPart, ToolSet, UserModelMessage } from 'ai'
 import type { TurnInbox } from './inbox.ts'
 import type { Generate, ModelCall, ModelCallResponded } from './model-request.ts'
+import type { TurnEnd } from './step-completion.ts'
 import type { RecordProgress } from './store.ts'
 import type { GetTool } from './tool-catalog.ts'
-import type { ToolCallPlan } from './tool-plan.ts'
+import type { ToolAction } from './tool-plan.ts'
+import { randomUUID } from 'node:crypto'
 import { buildStepMessages } from './messages.ts'
 import { requestModel } from './model-request.ts'
-import { planToolCalls } from './tool-plan.ts'
+import { decideTurnEnd } from './step-completion.ts'
+import { planExecution, planToolCalls } from './tool-plan.ts'
 import { runLocalTools } from './tools.ts'
-
-export type AgentLoopFinishReason = Exclude<FinishReason, 'tool-calls'> | 'aborted' | 'request-failed' | 'step-limit'
 
 export interface TurnOptions {
   signal?: AbortSignal
@@ -22,37 +23,45 @@ export interface TurnControl extends TurnOptions {
 
 export interface AgentLoopResume {
   completedSteps: Step[]
-  pausedStep: PausedStep
-  toolCallPlans: ToolCallPlan[]
+  resumeStep: ResumeStep
   unusedSupplementCount: number
 }
 
 interface TurnInput extends TurnControl {
+  runtimeSignal: AbortSignal
   inputMessages: ModelMessage[]
   inbox: TurnInbox
   record: RecordProgress
   resume?: AgentLoopResume
 }
 
-interface StepCore {
+export interface Step {
   supplements: UserModelMessage[]
   model: ModelCall
+  localToolResults: ToolResultPart[]
 }
 
 interface ToolCallResponse extends ModelCallResponded {
   finishReason: 'tool-calls'
 }
 
-export interface PausedStep extends StepCore {
+export interface PausedStep {
+  supplements: UserModelMessage[]
   model: ToolCallResponse
 }
 
-export interface Step extends StepCore {
-  localToolResults: ToolResultPart[]
+export interface ModelRetry {
+  type: 'retry-model'
+  supplements: UserModelMessage[]
 }
 
-interface StepPause {
-  type: 'tool-approval'
+export type ResumeStep = ModelRetry | { type: 'tools', step: PausedStep, actions: ToolAction[] }
+
+type StepExecution = { type: 'new' } | ResumeStep
+
+export interface StepPause {
+  reason: 'tool-approval'
+  pauseId: string
   turnId: number
   stepNo: number
 }
@@ -70,12 +79,9 @@ interface StepFinished {
 
 type StepOutcome = StepFinished | StepPaused
 
-export interface AgentLoopFinished {
+export interface AgentLoopFinished extends TurnEnd {
   status: 'finished'
-  reason: AgentLoopFinishReason
-  text: string
   steps: Step[]
-  unusedSupplementCount: number
 }
 
 export interface AgentLoopPaused extends StepPaused {
@@ -119,121 +125,190 @@ function createTextNotifier(onText: TurnControl['onText']): (delta: string) => v
 export async function runAgentLoop<Tools extends ToolSet>(
   options: AgentLoopOptions<Tools>,
 ): Promise<AgentLoopOutcome> {
-  const { inputMessages, inbox, maxSteps, record, signal, generate, getTool, resume } = options
+  const {
+    inputMessages,
+    inbox,
+    maxSteps,
+    record,
+    signal,
+    runtimeSignal,
+    generate,
+    getTool,
+    resume,
+  } = options
 
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1)
     throw new RangeError(`maxSteps 必须是正整数`)
 
   const messages = [...inputMessages]
-  const steps: Step[] = resume?.completedSteps.slice() ?? []
+  const steps: Step[] = []
   const onText = createTextNotifier(options.onText)
+  let unusedSupplementCount = resume?.unusedSupplementCount ?? 0
 
-  function closeInbox(): number {
-    return (resume?.unusedSupplementCount ?? 0) + inbox.close()
+  // 先前暂停时丢弃的补充不参与本次是否继续的判断。
+  let pendingAtLimit = false
+
+  function appendCompletedStep(step: Step): void {
+    steps.push(step)
+    messages.push(...buildStepMessages(step))
   }
 
-  async function completeStep(core: StepCore, toolCallPlans: ToolCallPlan[]): Promise<Step> {
-    const localToolResults = await runLocalTools({
-      toolCallPlans,
+  function resolveToolResults(actions: ToolAction[]): Promise<ToolResultPart[]> {
+    return runLocalTools({
+      actions,
       maxConcurrentTools: options.maxConcurrentTools,
       getTool,
       signal,
+      runtimeSignal,
       record,
     })
-    return { ...core, localToolResults }
   }
 
-  async function executeStep(stepNo: number): Promise<StepOutcome> {
-    const batch = stepNo === 1
-      ? undefined
-      : inbox.prepareBatch()
-    const supplements = batch?.messages ?? []
+  async function executeStep(stepNo: number, execution: StepExecution): Promise<StepOutcome> {
+    switch (execution.type) {
+      case 'new': {
+        const batch = stepNo > 1
+          ? inbox.prepareBatch()
+          : undefined
+        const supplements = batch?.messages ?? []
 
-    await record({ type: 'step-start', stepNo, supplements })
+        await record({
+          type: 'step-start',
+          stepNo,
+          supplements,
+          inputCount: messages.length + supplements.length,
+        })
+        batch?.confirmIncluded(stepNo)
 
-    batch?.confirmIncluded(stepNo)
-    messages.push(...supplements)
+        return executeModelStep(stepNo, supplements)
+      }
 
-    const { model, toolCallsToPlan } = await requestModel(messages, generate, signal, onText)
-    const toolCallPlans = model.status === 'responded'
+      case 'retry-model':
+        return executeModelStep(stepNo, execution.supplements)
+
+      case 'tools':
+        return resumeToolStep(execution.step, execution.actions)
+    }
+  }
+
+  async function resumeToolStep(step: PausedStep, actions: ToolAction[]): Promise<StepFinished> {
+    const localToolResults = await resolveToolResults(actions)
+
+    return {
+      status: 'finished',
+      step: { ...step, localToolResults },
+    }
+  }
+
+  async function executeModelStep(
+    stepNo: number,
+    supplements: UserModelMessage[],
+  ): Promise<StepOutcome> {
+    const requestMessages = supplements.length
+      ? messages.concat(supplements)
+      : messages
+
+    const { model, toolCallsToPlan } = await requestModel(
+      requestMessages,
+      generate,
+      signal,
+      onText,
+      record,
+    )
+
+    runtimeSignal.throwIfAborted()
+    const toolCallPlans = model.status === 'responded' && toolCallsToPlan.length > 0
       ? await planToolCalls(toolCallsToPlan, model.finishReason, getTool, signal)
       : []
 
-    const pause = toolCallPlans.some(plan => plan.decision.action === 'ask')
-      ? {
-          unusedSupplementCount: closeInbox(),
-        }
+    runtimeSignal.throwIfAborted()
+    const pauseId = toolCallPlans.some(plan => plan.decision.action === 'ask')
+      ? randomUUID()
       : null
+
+    if (pauseId || stepNo === maxSteps) {
+      const unused = inbox.close()
+      unusedSupplementCount += unused
+      pendingAtLimit = stepNo === maxSteps && unused > 0
+        && model.status === 'responded' && model.finishReason === 'stop'
+    }
 
     const turnId = await record({
       type: 'model-end',
       model,
       toolCallPlans,
-      pause,
+      pauseId,
+      unusedSupplementCount,
+      hasPendingSupplements: pendingAtLimit,
     })
 
-    if (pause) {
+    if (pauseId) {
       return {
         status: 'paused',
-        pause: { type: 'tool-approval', turnId, stepNo },
-        unusedSupplementCount: pause.unusedSupplementCount,
+        pause: {
+          reason: 'tool-approval',
+          pauseId,
+          turnId,
+          stepNo,
+        },
+        unusedSupplementCount,
       }
     }
 
-    const step = await completeStep({ model, supplements }, toolCallPlans)
-    return { status: 'finished', step }
-  }
+    runtimeSignal.throwIfAborted()
+    const localToolResults = toolCallPlans.length
+      ? await resolveToolResults(toolCallPlans.map(planExecution))
+      : []
 
-  function finish(reason: AgentLoopFinishReason, text = ''): AgentLoopFinished {
     return {
       status: 'finished',
-      unusedSupplementCount: closeInbox(),
-      reason,
-      text,
-      steps,
+      step: { model, supplements, localToolResults },
     }
   }
 
-  if (resume) {
-    for (const step of steps)
-      messages.push(...step.supplements, ...buildStepMessages(step))
+  for (const step of resume?.completedSteps ?? [])
+    appendCompletedStep(step)
 
-    // 已接手的步骤即使此时取消，也要通过调度器为未执行的调用补齐结果。
-    const step = await completeStep(resume.pausedStep, resume.toolCallPlans)
-    steps.push(step)
-    messages.push(...step.supplements, ...buildStepMessages(step))
-    if (signal.aborted)
-      return finish('aborted', step.model.text)
-  }
+  let execution: StepExecution = resume?.resumeStep ?? { type: 'new' }
 
   while (steps.length < maxSteps) {
-    if (signal.aborted)
-      return finish('aborted')
+    // 已接手的步骤需要保存取消结果，只有新步骤可以直接退出。
+    if (signal.aborted && execution.type === 'new') {
+      return {
+        status: 'finished',
+        reason: 'aborted',
+        text: '',
+        unusedSupplementCount: unusedSupplementCount + inbox.close(),
+        steps,
+      }
+    }
 
-    const outcome = await executeStep(steps.length + 1)
+    const outcome = await executeStep(steps.length + 1, execution)
     if (outcome.status === 'paused')
       return { ...outcome, steps }
 
     const { step } = outcome
     const { model } = step
-    steps.push(step)
-    messages.push(...buildStepMessages(step))
+    appendCompletedStep(step)
+    execution = { type: 'new' }
 
-    if (model.status !== 'responded')
-      return finish(model.status, model.text)
-
-    if (signal.aborted)
-      return finish('aborted', model.text)
-
-    if (model.finishReason === 'stop' && inbox.pendingCount() > 0) {
-      if (steps.length === maxSteps)
-        return finish('step-limit', model.text)
-      continue
+    const pendingCount = inbox.pendingCount()
+    const end = decideTurnEnd({
+      stepNo: steps.length,
+      maxSteps,
+      reason: model.status === 'responded'
+        ? model.finishReason
+        : model.status,
+      text: model.text,
+      cancelRequested: signal.aborted,
+      hasPendingSupplements: pendingAtLimit || pendingCount > 0,
+      unusedSupplementCount: unusedSupplementCount + pendingCount,
+    })
+    if (end) {
+      inbox.close()
+      return { status: 'finished', ...end, steps }
     }
-
-    if (model.finishReason !== 'tool-calls')
-      return finish(model.finishReason, model.text)
   }
 
-  return finish('step-limit')
+  throw new Error('待恢复的步骤超出原轮次上限')
 }

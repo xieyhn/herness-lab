@@ -8,6 +8,7 @@ export interface Shop {
 
 export const orderTools = {
   read_order: defineTool({
+    hasSideEffects: false,
     executionMode: 'parallel',
     description: '查询当前店铺的订单状态。',
     inputSchema: z.strictObject({

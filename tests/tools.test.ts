@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { assert, expect, it, onTestFinished, vi } from 'vitest'
 import z from 'zod'
 import { IncompleteTurnError } from '../src/agent/store.ts'
-import { createToolCatalog, defineTool } from '../src/agent/tool-catalog.ts'
+import { createToolCatalog, createToolStateStore, defineTool } from '../src/agent/tool-catalog.ts'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { createSqliteToolWriter } from '../src/storage/sqlite-tools.ts'
@@ -27,6 +27,7 @@ async function setup({ name = 'allowed', duplicateId = false, count = 1 } = {}) 
   })
 
   const tool = defineTool({
+    hasSideEffects: false,
     description: '返回转换后的数字',
     inputSchema: z.strictObject({
       n: z.number().transform(parse),
@@ -232,6 +233,8 @@ it('名单外工具不可查找，SDK 的错误结果会送回模型', async () 
   const { session, tools, profile, execute, model, harness } = await setup({ name: 'hidden' })
 
   const { getTool } = createToolCatalog(tools).selectTools(profile.tools, {
+    getHarnessToolState: createToolStateStore(),
+    getSessionToolState: createToolStateStore(),
     sessionId: session.id,
     profileId: session.profileId,
     signal: new AbortController().signal,
@@ -283,7 +286,7 @@ it('同一步混合允许、审批、拒绝时，保存全部判定后暂停，�
 
   expect(turn).toMatchObject({
     status: 'paused',
-    pause: { type: 'tool-approval', stepNo: 1 },
+    pause: { reason: 'tool-approval', stepNo: 1 },
     steps: [],
   })
   expect(turn).not.toHaveProperty('reason')
@@ -296,44 +299,58 @@ it('同一步混合允许、审批、拒绝时，保存全部判定后暂停，�
   expect(model.doStreamCalls).toHaveLength(1)
   expect(db.isTransaction).toBe(false)
   expect(await harness.getTurns(session.id)).toEqual([])
-  expect(db.prepare(`
-    SELECT t.reason, s.pause_reason, s.finish_reason, s.total_tokens
-    FROM steps s JOIN turns t ON t.id = s.turn_id
-  `).get()).toEqual({
+
+  const storedPause = db.prepare(`
+    SELECT
+      t.reason,
+      p.id AS pause_id,
+      p.reason AS pause_reason,
+      p.status,
+      s.finish_reason,
+      s.total_tokens
+    FROM steps s
+    JOIN turns t ON t.id = s.turn_id
+    JOIN turn_pauses p ON p.step_id = s.id AND p.turn_id = t.id
+  `).get()
+
+  expect(storedPause).toEqual({
     reason: null,
+    pause_id: turn.pause.pauseId,
     pause_reason: 'tool-approval',
+    status: 'waiting',
     finish_reason: 'tool-calls',
     total_tokens: 2,
   })
 
   expect(db.prepare(`
-    SELECT json_extract(input_json, '$.n') AS n, permission, status, output_json
+    SELECT json_extract(input_json, '$.n') AS n, permission, status, model_output_json
     FROM tool_calls ORDER BY position
   `).all()).toEqual([
     {
       n: 2,
       permission: 'allow',
       status: 'planned',
-      output_json: null,
+      model_output_json: null,
     },
     {
       n: 3,
       permission: 'ask',
       status: 'planned',
-      output_json: null,
+      model_output_json: null,
     },
     {
       n: 4,
       permission: 'deny',
       status: 'skipped',
-      output_json: expect.any(String),
+      model_output_json: expect.any(String),
     },
   ])
   expect(db.prepare(`
-    SELECT a.call_id, c.permission_reason, a.decision, a.decided_by, a.decided_at
+    SELECT a.pause_id, a.call_id, c.permission_reason, a.decision, a.decided_by, a.decided_at
     FROM tool_approvals a JOIN tool_calls c USING (step_id, call_id)
   `).all()).toEqual([
     {
+      pause_id: turn.pause.pauseId,
       call_id: 'call-2',
       permission_reason: '需要复核',
       decision: null,
@@ -438,6 +455,8 @@ it('修改固定权限对象只影响下次选取的工具', async () => {
   profile.tools.allowed = rule
   const catalog = createToolCatalog(tools)
   const context = {
+    getHarnessToolState: createToolStateStore(),
+    getSessionToolState: createToolStateStore(),
     sessionId: session.id,
     profileId: session.profileId,
     resource: profile.resource,
@@ -472,7 +491,7 @@ it('判定途中取消，之前的 ask 不产生审批，整步跳过', async ()
     .toEqual(Array.from({ length: 3 }, () => ({ status: 'skipped', permission_reason: '用户已停止' })))
 })
 
-it('第二条审批写入失败，回滚本步模型响应、用量、暂停标记、计划和第一条审批', async () => {
+it('第二条审批写入失败，回滚本步响应和所有审批，保留原模型步骤等待恢复', async () => {
   const { session, profile, db, execute } = await setup({ count: 2 })
   profile.tools.allowed = 'ask'
   db.exec(`
@@ -485,15 +504,17 @@ it('第二条审批写入失败，回滚本步模型响应、用量、暂停标�
   expect(execute).not.toHaveBeenCalled()
   expect(db.isTransaction).toBe(false)
   expect(db.prepare(`
-    SELECT finish_reason, pause_reason, total_tokens, usage_details_json
+    SELECT finish_reason, total_tokens, usage_details_json
     FROM steps
   `).get()).toEqual({
     finish_reason: null,
-    pause_reason: null,
     total_tokens: null,
     usage_details_json: null,
   })
   expect(db.prepare('SELECT * FROM messages').all()).toEqual([])
+  expect(db.prepare('SELECT reason, status FROM turn_pauses').all()).toEqual([
+    { reason: 'model-interruption', status: 'ready' },
+  ])
   expect(db.prepare('SELECT * FROM tool_calls').all()).toEqual([])
   expect(db.prepare('SELECT * FROM tool_approvals').all()).toEqual([])
 })
@@ -503,12 +524,18 @@ it('存储层阻止在暂停时启动或跳过工具，解除暂停也不能替�
   profile.tools.allowed = ({ n }) => n === 2
     ? 'allow'
     : 'ask'
-  await session.runTurn('审批')
+  const turn = await session.runTurn('审批')
+  assert.ok(turn.status === 'paused')
 
   const stepId = db.prepare('SELECT id FROM steps').get()?.id
   assert.ok(typeof stepId === 'number')
-  const { recordTool } = createSqliteToolWriter(db)
-  const start = (toolCallId: string) => recordTool(stepId, { type: 'tool-start', toolCallId })
+  const { recordTool } = createSqliteToolWriter(db, turn.pause.pauseId)
+  const start = (toolCallId: string) => recordTool(stepId, {
+    type: 'tool-start',
+    toolCallId,
+    reason: 'initial',
+  })
+
   expect(() => start('call-1')).toThrow('当前状态不允许')
   expect(() => recordTool(stepId, {
     type: 'tool-end',
@@ -517,7 +544,10 @@ it('存储层阻止在暂停时启动或跳过工具，解除暂停也不能替�
     output: { type: 'error-text', value: '跳过' },
   })).toThrow('当前状态不允许')
 
-  db.prepare('UPDATE steps SET pause_reason = NULL WHERE id = ?').run(stepId)
+  db.prepare(`
+    UPDATE turn_pauses SET status = 'resumed', closed_at = ? WHERE step_id = ?
+  `).run(new Date().toISOString(), stepId)
+
   expect(() => start('call-2')).toThrow('当前状态不允许')
 })
 

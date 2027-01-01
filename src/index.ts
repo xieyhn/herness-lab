@@ -1,5 +1,6 @@
+import type { RecordedToolCall } from './agent/approvals.ts'
 import assert from 'node:assert/strict'
-import { mkdtempDisposableSync } from 'node:fs'
+import { mkdirSync, mkdtempDisposableSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -7,100 +8,136 @@ import { hasPendingApproval } from './agent/approvals.ts'
 import { createHarness } from './harness.ts'
 import { flash } from './models.ts'
 import { createSqliteSessionCatalog } from './storage/sqlite-catalog.ts'
-import { orderTools } from './tools/orders.ts'
+import { fileTools } from './tools/files.ts'
+import { openWorkspace } from './workspace/workspace.ts'
 
-function openHarness(db: DatabaseSync) {
-  const orders = new Map([
-    ['1001', '已发货'],
-    ['1002', '待付款'],
-    ['1003', '已签收'],
-  ])
+const path = 'config.ts'
+const initial = 'export const retries = 3'
+const target = 'export const retries = 5'
 
-  return createHarness({
+const instructions = [
+  '每一步只调用一个工具，必须等待本步结果再继续。',
+  '按用户指定的顺序执行，失败时停止并报告原因。',
+  '完成后直接简短回答。',
+].join('')
+
+const prompt = [
+  `第一步用 create_file 创建 ${path}，内容严格为“${initial}”，不包含引号、分号或代码围栏。`,
+  '第二步用 read_file 读取它。',
+  '第三步用 edit_file 把“retries = 3”精确替换为“retries = 5”。',
+  '最后报告结果。',
+].join('')
+
+// 演示宿主只批准临时项目中这两种变更。真实应用由经过认证的审批人查看预览并决定。
+function review(call: RecordedToolCall, file: string): string {
+  assert.ok(call.approvalRequest?.purpose === 'execute' && call.preview)
+
+  if (call.toolName === 'create_file') {
+    const input = fileTools.create_file.inputSchema.parse(call.input)
+    assert.equal(input.path, path)
+    assert.equal(input.content.trim(), initial)
+  }
+  else {
+    assert.equal(call.toolName, 'edit_file')
+    const input = fileTools.edit_file.inputSchema.parse(call.input)
+    assert.equal(input.path, path)
+    assert.equal(input.edits.length, 1)
+
+    const [edit] = input.edits
+    assert.ok(edit)
+
+    const current = readFileSync(file, 'utf8')
+    assert.equal(current.trim(), initial)
+    assert.equal(current.replace(edit.oldText, () => edit.newText).trim(), target)
+  }
+
+  console.log(`\n批准变更 · ${call.toolName} · ${path}\n${call.preview}`)
+  return call.approvalRequest.id
+}
+
+async function main(): Promise<void> {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'harness-files-'))
+  const project = join(root.path, 'project')
+  mkdirSync(project)
+
+  const file = join(project, path)
+  const workspace = await openWorkspace(project)
+  using db = new DatabaseSync(join(root.path, 'session.sqlite'))
+  const harness = createHarness({
     sessionCatalog: createSqliteSessionCatalog(db),
     models: [flash],
-    tools: orderTools,
-    maxSteps: 2,
+    tools: fileTools,
+    maxSteps: 5,
 
-    async resolveProfile(id: string) {
-      if (id !== 'east')
-        throw new Error('店铺不可用')
+    async resolveProfile(profileId: string) {
+      assert.equal(profileId, 'demo')
 
       return {
-        resource: { orders },
+        resource: workspace,
         defaultModel: flash,
-        instructions: '第一步同时调用三次 read_order，每笔订单一次。收到结果后直接汇总，查询被拒绝时明确告知无法查询，不重试、不猜测。',
+        instructions,
         tools: {
-          read_order: ({ orderId }) => {
-            if (orderId === '1001')
-              return 'allow'
-            if (orderId === '1002')
-              return { action: 'ask', reason: '跨部门查询' }
-            return 'deny'
-          },
+          create_file: 'ask',
+          read_file: 'allow',
+          edit_file: 'ask',
         },
       }
     },
   })
-}
 
-async function requestOrders(file: string) {
-  using db = new DatabaseSync(file)
-  const harness = openHarness(db)
   try {
-    const session = await harness.createSession({ profileId: 'east' })
-    const turn = await session.runTurn('请同时查询订单 1001、1002、1003 的状态。', {
-      signal: AbortSignal.timeout(60_000),
-    })
-    assert.equal(turn.status, 'paused')
-    assert.equal(turn.pause.stepNo, 1)
-    assert.equal(db.isTransaction, false)
-    assert.deepEqual(await harness.getTurns(session.id), [])
-    return session.id
-  }
-  finally {
-    await harness.close()
-  }
-}
+    const session = await harness.createSession({ profileId: 'demo' })
+    const signal = AbortSignal.timeout(90_000)
+    let turn = await session.runTurn(prompt, { signal })
 
-async function main() {
-  using root = mkdtempDisposableSync(join(tmpdir(), 'orders-'))
-  const file = join(root.path, 'orders2.sqlite')
-  const sessionId = await requestOrders(file)
+    while (turn.status === 'paused') {
+      const state = await harness.getSessionState(session.id)
+      assert.ok(state.status === 'paused')
+      const { pause } = state
+      assert.ok(pause.reason === 'tool-approval' && turn.pause.pauseId === pause.pauseId)
 
-  using db = new DatabaseSync(file)
-  const harness = openHarness(db)
-  try {
-    const details = await harness.getStepApprovalDetails(sessionId)
-    assert.ok(details)
-    const callsAwaitingApproval = details.calls.filter(hasPendingApproval)
-    assert.equal(callsAwaitingApproval.length, 1)
-    const [call] = callsAwaitingApproval
-    assert.ok(call?.approvalRequest)
-    assert.equal(call.toolName, 'read_order')
-    assert.deepEqual(call.input, { orderId: '1002' })
-    console.log('待审批', call.toolName, call.input, call.permissionReason)
+      const pending = pause.calls.filter(hasPendingApproval)
+      assert.equal(pending.length, 1)
+      const [call] = pending
+      assert.ok(call)
 
-    // 示例由宿主明确批准这一笔虚构订单，生产环境从已认证的审批操作取得决定和身份。
-    await harness.decideApproval(sessionId, {
-      id: call.approvalRequest.id,
-      decision: 'approved',
-      decidedBy: 'demo-reviewer',
-    })
+      await harness.decideApproval(pause, {
+        id: review(call, file),
+        decision: 'approved',
+        decidedBy: 'demo-reviewer',
+      })
+      turn = await harness.resumeSession(pause, { signal })
+    }
 
-    const turn = await harness.resumeTurn(details)
-    assert.equal(turn.status, 'finished')
     assert.equal(turn.reason, 'stop')
-    assert.equal(await harness.getStepApprovalDetails(sessionId), null)
+    assert.equal((await harness.getSessionState(session.id)).status, 'idle')
+    assert.equal(readFileSync(file, 'utf8').trim(), target)
 
-    const [saved] = await harness.getTurns(sessionId)
-    assert.equal(saved?.id, details.turnId)
-    const calls = saved.steps[0]?.localCalls
-    assert.equal(calls?.filter(call => call.outcome === 'returned').length, 2)
-    assert.equal(calls?.filter(call => call.outcome === 'skipped').length, 1)
-    console.log('模型回答', turn.text)
-    console.log('模型请求次数', saved.steps.length)
-    console.log('Token', saved.steps.reduce((sum, step) => sum + (step.model.usage?.totalTokens ?? 0), 0))
+    const [saved] = await harness.getTurns(session.id)
+    assert.ok(saved)
+
+    const calls = saved.steps.flatMap(step => step.localCalls)
+    assert.deepEqual(calls.map(call => call.toolName), ['create_file', 'read_file', 'edit_file'])
+    assert.ok(calls.every(call => call.outcome === 'returned'))
+
+    const steps = saved.steps.map(step => ({
+      step: step.stepNo,
+      requests: step.modelAttempts.length,
+      tools: step.localCalls.map(call => call.toolName).join(', ') || '—',
+      tokens: step.model.usage?.totalTokens ?? '未提供',
+    }))
+
+    const requests = steps.reduce((sum, step) => sum + step.requests, 0)
+    const tokens = saved.steps.reduce(
+      (sum, step) => sum + (step.model.usage?.totalTokens ?? 0),
+      0,
+    )
+
+    console.log('\n执行记录')
+    console.table(steps)
+    console.log('模型请求次数', requests)
+    console.log('已报告的 Token 总数', tokens)
+    console.log(`\n模型回答\n${turn.text}`)
   }
   finally {
     await harness.close()
@@ -108,9 +145,8 @@ async function main() {
 }
 
 main().catch((error: unknown) => {
-  const kind = error instanceof Error
+  console.error('验收失败', error instanceof Error
     ? error.name
-    : 'UnknownError'
-  console.error('验收失败', kind)
+    : 'UnknownError')
   process.exitCode = 1
 })

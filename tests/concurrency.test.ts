@@ -18,6 +18,7 @@ function setup(names: Name[], work: (n: number) => Promise<void>, limit = 2) {
   })))
 
   const probe = defineTool({
+    hasSideEffects: false,
     description: '模拟操作',
     inputSchema: z.strictObject({
       n: z.number(),
@@ -219,6 +220,35 @@ it('取消后同组排队项和后续独占组都跳过', async () => {
   expect(states()).toEqual(['returned', 'skipped', 'skipped'])
 })
 
+it('关闭时等待已启动的工具返回并保存结果，尚未开始的调用保持原计划', async () => {
+  const gate = Promise.withResolvers<void>()
+  const work = vi.fn(() => gate.promise)
+  const { db, h, open, states, model } = setup(['read', 'read', 'write'], work, 1)
+  const session = await open()
+  const turn = session.runTurn('执行中关闭')
+  const stopped = expect(turn).rejects.toThrow('Harness 已关闭')
+
+  try {
+    await vi.waitFor(() => expect(work).toHaveBeenCalledTimes(1))
+    const closing = h.close()
+    gate.resolve()
+    await Promise.all([closing, stopped])
+  }
+  finally {
+    gate.resolve()
+  }
+
+  expect(work).toHaveBeenCalledTimes(1)
+  expect(states()).toEqual(['returned', 'planned', 'planned'])
+  expect(model.doStreamCalls).toHaveLength(1)
+  expect(db.prepare('SELECT status, output_json FROM tool_attempts').all()).toEqual([
+    {
+      status: 'returned',
+      output_json: JSON.stringify({ type: 'text', value: '1' }),
+    },
+  ])
+})
+
 it('结果保存失败后停止补入，等待已运行的工具结束，保留未完成轮次', async () => {
   const gate = Promise.withResolvers<void>()
 
@@ -241,7 +271,7 @@ it('结果保存失败后停止补入，等待已运行的工具结束，保留�
   const failure = expect(turn).rejects.toThrow('save failed')
 
   try {
-    await waitForStates('started', 'started', 'skipped', 'planned')
+    await waitForStates('started', 'started', 'planned', 'planned')
   }
   finally {
     gate.resolve()
@@ -254,8 +284,8 @@ it('结果保存失败后停止补入，等待已运行的工具结束，保留�
   expect(states()).toEqual([
     'returned',
     'started',
-    'skipped',
-    'skipped',
+    'planned',
+    'planned',
   ])
 
   await expect(session.runTurn('继续')).rejects.toBeInstanceOf(IncompleteTurnError)

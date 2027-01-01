@@ -1,8 +1,11 @@
 import type { LanguageModelUsage, ToolResultPart, UserModelMessage } from 'ai'
-import type { AgentLoopFinished, PausedStep, Step } from './agent-loop.ts'
-import type { ApprovalReply, PausedTurnRef, RecordedToolCall, StepApprovalDetails } from './approvals.ts'
+import type { ModelRetry, PausedStep, Step, StepPause } from './agent-loop.ts'
+import type { ApprovalReply, RecordedToolCall } from './approvals.ts'
 import type { ModelRef } from './model-catalog.ts'
 import type { ModelCall } from './model-request.ts'
+import type { PauseRef, storedToolStatus, TurnPause } from './pauses.ts'
+import type { TurnEnd } from './step-completion.ts'
+import type { RecoveryData, ToolOutput } from './tool-catalog.ts'
 import type { ToolCallPlan } from './tool-plan.ts'
 import { assistantModelMessageSchema, toolModelMessageSchema, userModelMessageSchema } from 'ai'
 import z from 'zod'
@@ -12,6 +15,7 @@ import { modelRefSchema } from './model-catalog.ts'
 export interface StepStart {
   type: 'step-start'
   stepNo: number
+  inputCount: number
   supplements: UserModelMessage[]
 }
 
@@ -19,13 +23,17 @@ export interface ModelEnd {
   type: 'model-end'
   model: ModelCall
   toolCallPlans: ToolCallPlan[]
-  pause: { unusedSupplementCount: number } | null
+  pauseId: string | null
+  unusedSupplementCount: number
+  hasPendingSupplements: boolean
 }
 
 const toolOutcomeSchema = z.enum(['returned', 'skipped'])
 
+export type AttemptReason = 'initial' | 'retry'
+
 export type ToolProgress
-  = | { type: 'tool-start', toolCallId: string }
+  = | { type: 'tool-start', toolCallId: string, reason: AttemptReason }
     | {
       type: 'tool-end'
       toolCallId: string
@@ -34,15 +42,16 @@ export type ToolProgress
     }
 
 export type Progress = StepStart | ModelEnd | ToolProgress
+  | { type: 'model-delta', text: string }
 
 // 返回本次写入所属的轮次 ID，暂停后可直接定位原轮次。
 export type RecordProgress = (event: Progress) => Promise<number>
 
-export type TurnEnd = Pick<AgentLoopFinished, 'reason' | 'text' | 'unusedSupplementCount'>
+export type TurnStarted = (turnId: number, requestCancellation: () => void) => void
 
 export interface TurnRecorder {
   record: RecordProgress
-  finish: (end: TurnEnd) => Promise<void>
+  finish: (end: TurnEnd) => Promise<TurnEnd>
 }
 
 export interface StartTurnContext {
@@ -51,15 +60,48 @@ export interface StartTurnContext {
   lastTurnId: number | null
 }
 
+export interface StoredToolCall extends RecordedToolCall {
+  status: z.infer<typeof storedToolStatus>
+  recoveryData?: RecoveryData
+  modelOutput?: ToolOutput
+}
+
+export type CancelOutcome
+  = { status: 'finished', reason: 'aborted' }
+    | { status: 'paused', pause: TurnPause }
+
+export interface SkippedCall {
+  toolCallId: string
+  output: ToolOutput
+}
+
+export interface ReconciliationResult {
+  status: 'reconciled' | 'unresolved'
+  output: ToolOutput
+}
+
+export interface ResumedTurnRecorder extends TurnRecorder {
+  saveReconciliation: (
+    toolCallId: string,
+    result: ReconciliationResult,
+    end: TurnEnd | null,
+  ) => Promise<TurnEnd | null>
+  pauseForApproval: (ids: string[]) => Promise<StepPause>
+}
+
+export type StoredResumeStep = ModelRetry | { type: 'tools', step: PausedStep }
+
 export interface ResumeTurnContext {
   snapshot: TurnSnapshot
   history: HistoryTurn[]
   userMessage: UserModelMessage
   completedSteps: Step[]
-  pausedStep: PausedStep
-  recordedToolCalls: RecordedToolCall[]
+  resumeStep: StoredResumeStep
+  replacePauseWithApproval: (ids: string[]) => Promise<StepPause>
+  cancelRequested: boolean
+  recordedToolCalls: StoredToolCall[]
   unusedSupplementCount: number
-  claimPausedStep: (toolCallIdsToSkip: string[]) => Promise<TurnRecorder>
+  claimPausedStep: (skipped: SkippedCall[], onStart: TurnStarted) => Promise<ResumedTurnRecorder>
 }
 
 export const profileIdSchema = z.string().regex(/\S/u)
@@ -70,12 +112,34 @@ export interface SessionStore {
   recordActivity: (at: string) => Promise<void>
   setModel: (model: ModelRef) => Promise<void>
   loadStartContext: () => Promise<StartTurnContext>
-  loadResumeContext: (ref: PausedTurnRef) => Promise<ResumeTurnContext>
+  loadResumeContext: (ref: PauseRef) => Promise<ResumeTurnContext>
+  repairInterruptedTurn: (turnId: number) => void
   createTurnRecorder: (
     userMessage: UserModelMessage,
     snapshot: TurnSnapshot,
     lastTurnId: number | null,
+    onStart: TurnStarted,
   ) => TurnRecorder
+}
+
+type UnpausedState
+  = | { status: 'idle' }
+    | { status: 'running', turnId: number, cancelRequested: boolean }
+    | { status: 'blocked', turnId: number, reason: 'repair-failed' | 'execution-unknown' }
+
+export type SessionState = UnpausedState | {
+  status: 'paused'
+  pause: TurnPause
+  cancelRequested: boolean
+}
+
+export type SessionStateSummary = UnpausedState | {
+  status: 'paused'
+  turnId: number
+  pauseId: string
+  reason: TurnPause['reason']
+  pauseStatus: TurnPause['status']
+  cancelRequested: boolean
 }
 
 export interface SessionListItem {
@@ -85,23 +149,36 @@ export interface SessionListItem {
   createdAt: string
   updatedAt: string
   lastActivityAt: string
+  state: SessionStateSummary
 }
 
 export interface SessionOpening {
   store: SessionStore
   // 并发打开共享本次读取的状态，每个请求单独核对目标。
-  assertCanOpen: (resumeRef?: PausedTurnRef) => void
+  assertCanOpen: (resumeRef?: PauseRef) => void
+}
+
+export class RuntimeInUseError extends Error {
+  constructor() {
+    super('该会话数据库正在被其他 Harness 使用')
+  }
+}
+
+export interface RuntimeOwnership {
+  release: () => void
 }
 
 export interface SessionCatalog {
+  // 取得执行权后同步修复未结束轮次。查询时只把本实例仍在执行的轮次标为运行中。
+  acquireRuntime: (runningTurn: (sessionId: string) => number | undefined) => RuntimeOwnership
   create: (model: ModelRef, profileId: string) => Promise<string>
   fork: (sourceId: string, turnId: number) => Promise<string>
   list: () => Promise<SessionListItem[]>
   rename: (id: string, title: string) => Promise<void>
   getTurns: (id: string) => Promise<SavedTurn[]>
-  getStepApprovalDetails: (sessionId: string) => Promise<StepApprovalDetails | null>
-  decideApproval: (sessionId: string, reply: ApprovalReply) => Promise<void>
-  cancelTurn: (ref: PausedTurnRef) => Promise<void>
+  getSessionState: (sessionId: string) => Promise<SessionState>
+  decideApproval: (ref: PauseRef, reply: ApprovalReply) => Promise<void>
+  cancelTurn: (ref: PauseRef) => Promise<CancelOutcome>
   open: (id: string) => Promise<SessionOpening>
 }
 
@@ -134,7 +211,10 @@ export function getTurnDetails(snapshot: TurnSnapshot, userMessage: UserModelMes
 
 const count = z.int().nonnegative()
 
-const localToolResults = z.preprocess(content => ({ role: 'tool', content }), toolModelMessageSchema)
+export const localToolResultsSchema = z.preprocess(content => ({
+  role: 'tool',
+  content,
+}), toolModelMessageSchema)
   .transform(({ content }, ctx) => {
     if (content.every(part => part.type === 'tool-result'))
       return content
@@ -147,7 +227,7 @@ const responseMessages = z.array(z.union([assistantModelMessageSchema, toolModel
 const stepMessages = z.object({
   supplements: z.array(userModelMessageSchema),
   model: z.object({ messages: responseMessages }),
-  localToolResults,
+  localToolResults: localToolResultsSchema,
 })
 
 export const historyTurnSchema = z.object({
@@ -198,7 +278,7 @@ const modelFields = z.object({
   messages: responseMessages,
 })
 
-const finishReason = z.enum([
+export const finishReason = z.enum([
   'stop',
   'length',
   'content-filter',
@@ -252,12 +332,45 @@ const storedModelSchema = z.discriminatedUnion('interruption', [
 
 export const storedStepSchema = stepMessages.extend({ model: storedModelSchema })
 
+const toolAttemptSchema = z.object({
+  attemptNo: z.int().positive(),
+  reason: z.enum(['initial', 'retry']),
+  startedAt: z.iso.datetime(),
+  finishedAt: z.iso.datetime(),
+  resumedPauseId: z.uuid().nullable(),
+  approvalRequestId: z.uuid().nullable(),
+}).and(z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('interrupted'),
+  }),
+  z.object({
+    status: z.enum(['returned', 'skipped']),
+    output: z.json(),
+  }),
+]))
+
+export type ToolAttempt = z.infer<typeof toolAttemptSchema>
+
 const savedStepSchema = storedStepSchema.extend({
   stepNo: z.int().positive(),
+  modelAttempts: z.array(z.object({
+    attemptNo: z.int().positive(),
+    startedAt: z.iso.datetime(),
+    finishedAt: z.iso.datetime(),
+    status: z.enum([
+      'responded',
+      'request-failed',
+      'aborted',
+      'interrupted',
+    ]),
+    partialText: z.string(),
+  })),
+
   localCalls: z.array(z.object({
+    attempts: z.array(toolAttemptSchema),
     toolCallId: z.string(),
     toolName: z.string(),
-    outcome: toolOutcomeSchema,
+    outcome: toolOutcomeSchema.or(z.enum(['reconciled', 'unresolved'])),
   })),
 })
 

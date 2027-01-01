@@ -1,11 +1,27 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
-import type { PausedStep, Step } from '../agent/agent-loop.ts'
-import type { PausedTurnRef } from '../agent/approvals.ts'
-import type { HistoryTurn, ResumeTurnContext, SavedTurn, StartTurnContext } from '../agent/store.ts'
+import type { Step } from '../agent/agent-loop.ts'
+import type { PauseRef, TurnPause } from '../agent/pauses.ts'
+import type {
+  HistoryTurn,
+  ResumeTurnContext,
+  SavedTurn,
+  StartTurnContext,
+  StoredResumeStep,
+} from '../agent/store.ts'
+import { isDeepStrictEqual } from 'node:util'
 import { userModelMessageSchema } from 'ai'
 import z from 'zod'
+import { readToolExchange } from '../agent/messages.ts'
 import { modelRefSchema } from '../agent/model-catalog.ts'
-import { historyTurnSchema, IncompleteTurnError, profileIdSchema, savedTurnSchema, storedStepSchema, TurnConflictError, turnSnapshotSchema } from '../agent/store.ts'
+import {
+  historyTurnSchema,
+  IncompleteTurnError,
+  profileIdSchema,
+  savedTurnSchema,
+  storedStepSchema,
+  TurnConflictError,
+  turnSnapshotSchema,
+} from '../agent/store.ts'
 import { readTransaction } from './sqlite-transaction.ts'
 
 type Row = Record<string, SQLOutputValue>
@@ -31,7 +47,7 @@ function restoreMessages(messages: Row[], calls: Row[]) {
     type: 'tool-result',
     toolCallId: call.call_id,
     toolName: call.tool_name,
-    output: decode(call.output_json),
+    output: decode(call.model_output_json),
   }))
 
   return {
@@ -65,6 +81,66 @@ function stepDetails(step: Row, messages: ReturnType<typeof restoreMessages>) {
   }
 }
 
+// 在修复事务内逐项核对原始调用。缺少调用记录不能视为该步骤没有待办。
+export function hasAllToolResults(db: DatabaseSync, stepId: number): boolean {
+  const step = db.prepare(`
+    SELECT s.* FROM steps s
+    WHERE s.id = ? AND s.finish_reason = 'tool-calls'
+      AND (
+        SELECT status FROM model_attempts WHERE step_id = s.id
+        ORDER BY attempt_no DESC LIMIT 1
+      ) = 'responded'
+  `).get(stepId)
+  if (!step)
+    throw new Error('工具步骤缺少完整的模型响应')
+
+  const messages = db.prepare(`
+    SELECT source, message_json FROM messages
+    WHERE step_id = ? ORDER BY position
+  `).all(stepId)
+  const rows = db.prepare(`
+    SELECT c.position, c.call_id, c.tool_name, c.input_json, c.status, c.model_output_json,
+      (
+        SELECT status FROM tool_attempts
+        WHERE step_id = c.step_id AND call_id = c.call_id
+        ORDER BY attempt_no DESC LIMIT 1
+      ) AS attempt_status
+    FROM tool_calls c WHERE c.step_id = ?
+    ORDER BY c.position
+  `).all(stepId)
+
+  const finished = rows.filter(row => row.model_output_json !== null)
+  const restored = storedStepSchema.parse(stepDetails(step, restoreMessages(messages, finished)))
+  if (restored.model.status !== 'responded')
+    throw new Error('工具步骤的模型响应状态异常')
+  const exchange = readToolExchange(restored.model.messages)
+  if (!exchange || !exchange.calls.length)
+    throw new Error('工具调用与 SDK 结果不匹配')
+
+  const local = exchange.calls.filter(call => !exchange.answered.has(call.toolCallId))
+  if (local.length !== rows.length)
+    throw new Error('本地工具调用数量不匹配')
+
+  for (const [index, row] of rows.entries()) {
+    const call = local[index]
+    if (!call || row.position !== index || row.call_id !== call.toolCallId
+      || row.tool_name !== call.toolName || !isDeepStrictEqual(decode(row.input_json), call.input)) {
+      throw new Error('本地工具调用与模型请求不匹配')
+    }
+
+    if (row.status === 'planned' && row.attempt_status !== null)
+      throw new Error('未执行的工具已有尝试记录')
+    if (row.status === 'returned' && row.attempt_status !== 'returned')
+      throw new Error('工具返回值缺少对应的执行尝试')
+    if (row.status === 'started' || row.status === 'reconciled' || row.status === 'unresolved') {
+      if (row.attempt_status !== 'interrupted')
+        throw new Error('工具调用缺少对应的中断尝试')
+    }
+  }
+
+  return finished.length === rows.length
+}
+
 function readRows(db: DatabaseSync, id: string, mode: 'context' | 'details' | { turnId: number }) {
   const detailed = mode !== 'context'
   const filter = typeof mode === 'object'
@@ -95,15 +171,35 @@ function readRows(db: DatabaseSync, id: string, mode: 'context' | 'details' | { 
   `).all(...params)
 
   const calls = db.prepare(`
-    SELECT c.step_id, c.call_id, c.tool_name, c.output_json${detailed ? ', c.status' : ''}
+    SELECT c.step_id, c.call_id, c.tool_name, c.model_output_json${detailed ? ', c.status' : ''}
     FROM tool_calls c
     JOIN steps s ON s.id = c.step_id
     JOIN session_turns t ON t.id = s.turn_id
-    WHERE ${filter} AND s.pause_reason IS NULL
+    WHERE ${filter}
+      AND NOT EXISTS (SELECT 1 FROM turn_pauses p WHERE p.step_id = s.id AND p.closed_at IS NULL)
     ORDER BY t.turn_no, s.step_no, c.position
   `).all(...params)
 
-  return { turns, steps, messages, calls }
+  // 仅历史详情读取尝试记录。模型上下文只使用每次调用选定的一份结果。
+  function attempts(table: 'model_attempts' | 'tool_attempts'): Row[] {
+    if (mode !== 'details')
+      return []
+
+    return db.prepare(`
+      SELECT a.* FROM ${table} a JOIN steps s ON s.id = a.step_id
+      JOIN session_turns t ON t.id = s.turn_id WHERE ${filter}
+      ORDER BY a.attempt_no
+    `).all(...params)
+  }
+
+  return {
+    turns,
+    steps,
+    messages,
+    calls,
+    modelAttempts: attempts('model_attempts'),
+    toolAttempts: attempts('tool_attempts'),
+  }
 }
 
 function groupHistory(rows: ReturnType<typeof readRows>) {
@@ -131,8 +227,7 @@ function modelFields(row: Row) {
 
 export function readSessionState(db: DatabaseSync, sessionId: string) {
   const row = db.prepare(`
-    SELECT s.profile_id, s.model_provider, s.model_id, t.turn_no, t.id AS turn_id,
-      (SELECT step_no FROM steps WHERE turn_id = t.id AND pause_reason = 'tool-approval') AS paused_step,
+    SELECT s.profile_id, s.model_provider, s.model_id, t.turn_no, active.id AS pause_id,
       EXISTS (
         SELECT 1
         FROM steps p
@@ -141,6 +236,7 @@ export function readSessionState(db: DatabaseSync, sessionId: string) {
       ) AS has_unconfirmed_tool
     FROM sessions s
     LEFT JOIN turns t ON t.session_id = s.id AND t.reason IS NULL
+    LEFT JOIN turn_pauses active ON active.turn_id = t.id AND active.closed_at IS NULL
     WHERE s.id = ?
   `).get(sessionId)
 
@@ -150,10 +246,12 @@ export function readSessionState(db: DatabaseSync, sessionId: string) {
   return {
     profileId: profileIdSchema.parse(row.profile_id),
     model: modelRefSchema.parse(modelFields(row)),
-    assertCanOpen(resumeRef?: PausedTurnRef) {
-      if (resumeRef) {
-        if (row.turn_id !== resumeRef.turnId || row.paused_step !== resumeRef.stepNo || resumeRef.sessionId !== sessionId)
-          throw new TurnConflictError('目标轮次没有在指定步骤等待审批')
+
+    assertCanOpen(ref?: PauseRef): void {
+      if (ref) {
+        if (ref.sessionId !== sessionId || row.pause_id !== ref.pauseId)
+          throw new TurnConflictError('暂停请求不存在或已失效')
+
         return
       }
 
@@ -203,25 +301,49 @@ function snapshotFields(turn: Row) {
   }
 }
 
-// 暂停步只还原模型消息，所有本地结果在恢复调度后按原顺序统一追加。
-export function readResumeHistory(db: DatabaseSync, ref: PausedTurnRef): Omit<ResumeTurnContext, 'claimPausedStep' | 'recordedToolCalls'> {
-  const { sessionId, turnId, stepNo } = ref
+type ResumeHistory = Pick<
+  ResumeTurnContext,
+  'snapshot' | 'history' | 'userMessage' | 'completedSteps' | 'resumeStep' | 'unusedSupplementCount'
+>
+
+// 暂停步骤仅还原模型消息，本地结果由执行计划按原调用顺序追加一次。
+export function readResumeHistory(db: DatabaseSync, pause: TurnPause): ResumeHistory {
+  const { sessionId, turnId, stepNo } = pause
   const [current] = groupHistory(readRows(db, sessionId, { turnId }))
   if (!current || current.steps.length !== stepNo)
     throw new TurnConflictError('待恢复轮次或步骤已变化')
 
   const snapshot = turnSnapshotSchema.parse(snapshotFields(current.turn))
   const completedSteps: Step[] = []
-  let pausedStep: PausedStep | undefined
+  let resumeStep: StoredResumeStep | undefined
+
   for (const [index, { step, messages }] of current.steps.entries()) {
     const paused = index + 1 === stepNo
-    if (step.step_no !== index + 1 || paused !== (step.pause_reason === 'tool-approval'))
-      throw new Error('步骤顺序或暂停状态不一致')
+    if (step.step_no !== index + 1)
+      throw new Error('步骤顺序不一致')
+
+    if (paused && pause.reason === 'model-interruption') {
+      const hasResponse = step.finish_reason !== null
+        || step.interruption !== null
+        || messages.model.messages.length > 0
+
+      if (hasResponse)
+        throw new Error('模型请求已有保存的响应')
+
+      resumeStep = {
+        type: 'retry-model',
+        supplements: z.array(userModelMessageSchema).parse(messages.supplements),
+      }
+
+      continue
+    }
 
     const restored = storedStepSchema.parse(stepDetails(step, messages))
     const { model, supplements } = restored
-    if (model.status !== 'responded' || (model.finishReason !== 'tool-calls' && model.finishReason !== 'stop'))
+    if (model.status !== 'responded'
+      || (model.finishReason !== 'tool-calls' && model.finishReason !== 'stop')) {
       throw new Error('待恢复轮次包含无法继续的模型调用')
+    }
 
     if (!paused) {
       completedSteps.push(restored)
@@ -230,18 +352,22 @@ export function readResumeHistory(db: DatabaseSync, ref: PausedTurnRef): Omit<Re
     if (model.finishReason !== 'tool-calls')
       throw new Error('暂停步骤缺少工具调用')
 
-    pausedStep = {
-      supplements,
-      model: { ...model, finishReason: model.finishReason },
+    resumeStep = {
+      type: 'tools',
+      step: {
+        supplements,
+        model: { ...model, finishReason: 'tool-calls' },
+      },
     }
   }
-  if (!pausedStep || stepNo > snapshot.maxSteps)
+
+  if (!resumeStep || stepNo > snapshot.maxSteps)
     throw new Error('暂停步骤不符合原轮次的执行条件')
 
   return {
     snapshot,
     completedSteps,
-    pausedStep,
+    resumeStep,
     history: restoreHistory(readRows(db, sessionId, 'context')),
     userMessage: userModelMessageSchema.parse(current.userMessage),
     unusedSupplementCount: z.int().nonnegative().parse(current.turn.unused_supplement_count),
@@ -256,6 +382,12 @@ export async function readSqliteTurns(db: DatabaseSync, id: string): Promise<Sav
     return readRows(db, id, 'details')
   })
 
+  const models = Map.groupBy(rows.modelAttempts, row => row.step_id)
+  const tools = new Map<SQLOutputValue | undefined, Map<SQLOutputValue | undefined, Row[]>>()
+
+  for (const [stepId, attempts] of Map.groupBy(rows.toolAttempts, row => row.step_id))
+    tools.set(stepId, Map.groupBy(attempts, row => row.call_id))
+
   return groupHistory(rows).map(({ turn, userMessage, steps }) => savedTurnSchema.parse({
     id: turn.id,
     userMessage,
@@ -268,7 +400,28 @@ export async function readSqliteTurns(db: DatabaseSync, id: string): Promise<Sav
     steps: steps.map(({ step, messages, calls }) => ({
       stepNo: step.step_no,
       ...stepDetails(step, messages),
+      modelAttempts: models.get(step.id)?.map(attempt => ({
+        attemptNo: attempt.attempt_no,
+        status: attempt.status,
+        startedAt: attempt.started_at,
+        finishedAt: attempt.finished_at,
+        partialText: attempt.partial_text,
+      })) ?? [],
+
       localCalls: calls.map(call => ({
+        attempts: tools.get(step.id)?.get(call.call_id)?.map(attempt => ({
+          attemptNo: attempt.attempt_no,
+          reason: attempt.reason,
+          status: attempt.status,
+          startedAt: attempt.started_at,
+          finishedAt: attempt.finished_at,
+          resumedPauseId: attempt.resumed_pause_id,
+          approvalRequestId: attempt.approval_id,
+          ...(attempt.output_json !== null && {
+            output: decode(attempt.output_json),
+          }),
+        })) ?? [],
+
         toolCallId: call.call_id,
         toolName: call.tool_name,
         outcome: call.status,

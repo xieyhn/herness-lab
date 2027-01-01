@@ -8,7 +8,7 @@ import { runAgentLoop } from './agent/agent-loop.ts'
 import { createModelCatalog } from './agent/model-catalog.ts'
 import { createRuntime } from './agent/runtime.ts'
 import { profileIdSchema } from './agent/store.ts'
-import { createToolCatalog } from './agent/tool-catalog.ts'
+import { createToolCatalog, createToolStateStore } from './agent/tool-catalog.ts'
 
 export interface Profile<Inputs, Resource> {
   resource: Resource
@@ -40,6 +40,7 @@ export function createHarness<Inputs extends Record<string, unknown>, Resource>(
 
   const modelCatalog = createModelCatalog(models)
   const { validateTools, selectTools } = createToolCatalog(tools)
+  const getHarnessToolState = createToolStateStore()
 
   async function loadProfile(profileId: string, signal: AbortSignal, selected?: Model) {
     const profile = await resolveProfile(profileIdSchema.parse(profileId), signal)
@@ -53,25 +54,40 @@ export function createHarness<Inputs extends Record<string, unknown>, Resource>(
   }
 
   return createRuntime(sessionCatalog, {
+    // 外部结果可独立核对，继续轮次时才需要原模型。
+    async prepareReconciliation(context, snapshot) {
+      const profile = await resolveProfile(context.profileId, context.signal)
+      context.signal.throwIfAborted()
+
+      return selectTools(profile.tools, {
+        ...context,
+        resource: profile.resource,
+        getHarnessToolState,
+      }, snapshot.toolPolicies).getTool
+    },
+
     async resolveModel(profileId, signal, model): Promise<ModelRef> {
       const { profile, ref } = await loadProfile(profileId, signal, model)
       validateTools(profile.tools)
       return ref
     },
 
-    async prepareRun({ sessionId, profileId, signal, source }): Promise<PreparedRun> {
+    async prepareRun({ source, ...context }): Promise<PreparedRun> {
       const selected = source.type === 'current'
         ? source.model
         : source.snapshot.model
-      const { profile, model, ref } = await loadProfile(profileId, signal, modelCatalog.resolve(selected))
+      const { profile, model, ref } = await loadProfile(
+        context.profileId,
+        context.signal,
+        modelCatalog.resolve(selected),
+      )
       const original = source.type === 'snapshot'
         ? source.snapshot
         : undefined
 
       const { modelTools, getTool, toolPolicies } = selectTools(profile.tools, {
-        sessionId,
-        profileId,
-        signal,
+        ...context,
+        getHarnessToolState,
         resource: profile.resource,
       }, original?.toolPolicies)
 

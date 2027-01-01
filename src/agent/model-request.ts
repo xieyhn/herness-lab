@@ -1,6 +1,8 @@
 import type { FinishReason, LanguageModelUsage, ModelMessage, streamText, ToolSet, TypedToolCall } from 'ai'
 import type { ResponseMessage } from './messages.ts'
+import type { RecordProgress } from './store.ts'
 import { AISDKError, APICallError } from 'ai'
+import { readToolExchange } from './messages.ts'
 
 export type Generate<Tools extends ToolSet> = (
   messages: ModelMessage[],
@@ -36,28 +38,12 @@ export type ModelCallOutcome<Tools extends ToolSet>
   = { model: ModelCallResponded, toolCallsToPlan: TypedToolCall<Tools>[] }
     | { model: ModelCallAborted | ModelCallFailed, toolCallsToPlan: [] }
 
-// SDK 会将参数错误等失败也写成 tool-result，仅检查 toolResults 会漏掉这些调用。
-function collectAnsweredCallIds(modelMessages: ResponseMessage[]): Set<string> {
-  const answeredIds = new Set<string>()
-
-  for (const message of modelMessages) {
-    if (typeof message.content === 'string')
-      continue
-
-    for (const part of message.content) {
-      if (part.type === 'tool-result')
-        answeredIds.add(part.toolCallId)
-    }
-  }
-
-  return answeredIds
-}
-
 export async function requestModel<Tools extends ToolSet>(
   messages: ModelMessage[],
   generate: Generate<Tools>,
   signal: AbortSignal,
   onText: (delta: string) => void,
+  record: RecordProgress,
 ): Promise<ModelCallOutcome<Tools>> {
   const inputCount = messages.length
   let text = ''
@@ -93,6 +79,7 @@ export async function requestModel<Tools extends ToolSet>(
         return failed({ error: part.error })
 
       if (part.type === 'text-delta') {
+        await record({ type: 'model-delta', text: part.text })
         text += part.text
         onText(part.text)
       }
@@ -114,10 +101,13 @@ export async function requestModel<Tools extends ToolSet>(
     }
 
     const modelMessages = result.response.messages
-    const answeredIds = collectAnsweredCallIds(modelMessages)
-    const toolCallsToPlan = calls.filter(call =>
-      !call.providerExecuted && !answeredIds.has(call.toolCallId),
-    )
+    const exchange = readToolExchange(modelMessages)
+    if (!exchange || calls.length !== exchange.calls.length
+      || (result.finishReason === 'tool-calls' && calls.length === 0)) {
+      return failed({ usage: result.usage })
+    }
+
+    const toolCallsToPlan = calls.filter(call => !exchange.answered.has(call.toolCallId))
 
     return {
       model: {

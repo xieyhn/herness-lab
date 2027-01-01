@@ -4,15 +4,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { assert, expect, it } from 'vitest'
+import z from 'zod'
+import { createToolStateStore } from '../src/agent/tool-catalog.ts'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { fileTools } from '../src/tools/files.ts'
-import { openWorkspace } from '../src/workspace.ts'
+import { openWorkspace } from '../src/workspace/workspace.ts'
 import { scriptedModel } from './model.ts'
 
 async function context(root: string) {
   return {
     resource: await openWorkspace(root),
+    getHarnessToolState: createToolStateStore(),
+    getSessionToolState: createToolStateStore(),
     sessionId: 'session',
     profileId: 'project',
     signal: new AbortController().signal,
@@ -87,7 +91,7 @@ it('查找、搜索与直接读取共享工作区访问规则', async () => {
   })
 })
 
-it('按请求的行数停止读取，限制回传文本并响应取消', async () => {
+it('按请求的行数返回预览，限制回传文本并响应取消', async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'limit-'))
   writeFileSync(join(root.path, 'a.ts'), `first\n${'长'.repeat(7000)}`)
   const ctx = await context(root.path)
@@ -97,11 +101,13 @@ it('按请求的行数停止读取，限制回传文本并响应取消', async (
   })
   const output = await fileTools.read_file.execute({ path: 'a.ts' }, ctx)
   assert.ok(output.type === 'json')
-  const value = output.value
-  assert.ok(value && typeof value === 'object' && 'text' in value && typeof value.text === 'string')
-  expect(value).toMatchObject({ clipped: true })
-  expect(Buffer.byteLength(value.text)).toBeLessThanOrEqual(16 * 1024)
-  expect(value.text).not.toContain('�')
+  const { text } = z.object({
+    text: z.string(),
+    clipped: z.literal(true),
+  }).parse(output.value)
+
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16 * 1024)
+  expect(text).not.toContain('�')
   expect(fileTools.read_file.inputSchema.safeParse({ path: 'a.ts', limit: 201 }).success).toBe(false)
 
   const stopped = {

@@ -1,5 +1,5 @@
 import type { Turn } from '../src/agent/session.ts'
-import type { ProjectWorkspace } from '../src/workspace.ts'
+import type { ProjectWorkspace } from '../src/workspace/workspace.ts'
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -10,8 +10,9 @@ import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { fileTools } from '../src/tools/files.ts'
 import { orderTools } from '../src/tools/orders.ts'
-import { openWorkspace } from '../src/workspace.ts'
+import { openWorkspace } from '../src/workspace/workspace.ts'
 import { toolModel } from './model.ts'
+import { getPause } from './pause.ts'
 
 function result(turn: Turn) {
   expect(turn).toMatchObject({ status: 'finished', reason: 'stop' })
@@ -273,38 +274,64 @@ it('关闭后重开文件库，原审批请求仍绑定同一次调用，不会�
     const { h } = shopHarness(db, 'ask')
     try {
       const session = await h.createSession({ profileId: 'east' })
-      expect((await session.runTurn('查订单')).status).toBe('paused')
+      const turn = await session.runTurn('查订单')
+      assert.ok(turn.status === 'paused')
       const approvalId = db.prepare('SELECT id FROM tool_approvals').get()?.id
       assert.ok(typeof approvalId === 'string')
-      return { id: session.id, approvalId }
+
+      return { id: session.id, approvalId, pauseId: turn.pause.pauseId }
     }
     finally {
       await h.close()
     }
   }
 
-  const { id, approvalId } = await firstRun()
+  const { id, approvalId, pauseId } = await firstRun()
+
   using db = new DatabaseSync(file)
   const { h, model } = shopHarness(db)
   try {
     expect(await h.getTurns(id)).toEqual([])
     await expect(h.openSession(id)).rejects.toBeInstanceOf(IncompleteTurnError)
+    expect(await getPause(h, id)).toMatchObject({
+      sessionId: id,
+      pauseId,
+      reason: 'tool-approval',
+      status: 'waiting',
+      calls: [
+        {
+          hasSideEffects: false,
+          approvalRequest: { id: approvalId, decision: null },
+        },
+      ],
+    })
     expect(model.doStreamCalls).toHaveLength(0)
-    expect(db.prepare(`
-      SELECT a.id, a.decision, c.status, c.tool_name,
-             json_extract(c.input_json, '$.orderId') AS order_id, s.pause_reason
+
+    const approvals = db.prepare(`
+      SELECT
+        a.id,
+        a.decision,
+        c.status,
+        c.tool_name,
+        json_extract(c.input_json, '$.orderId') AS order_id,
+        p.reason AS pause_reason,
+        p.id AS pause_id
       FROM tool_approvals a
       JOIN tool_calls c USING (step_id, call_id)
       JOIN steps s ON s.id = c.step_id
       JOIN turns t ON t.id = s.turn_id
+      JOIN turn_pauses p ON p.id = a.pause_id AND p.step_id = s.id AND p.turn_id = t.id
       WHERE t.session_id = ? AND t.reason IS NULL
-    `).all(id)).toEqual([
+    `).all(id)
+
+    expect(approvals).toEqual([
       {
         id: approvalId,
         decision: null,
         status: 'planned',
         tool_name: 'read_order',
         order_id: '1001',
+        pause_id: pauseId,
         pause_reason: 'tool-approval',
       },
     ])

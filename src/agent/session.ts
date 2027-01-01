@@ -1,24 +1,36 @@
 import type { ModelMessage, UserModelMessage } from 'ai'
-import type { AgentLoop, AgentLoopFinished, AgentLoopOutcome, AgentLoopPaused, AgentLoopResume, TurnControl, TurnOptions } from './agent-loop.ts'
-import type { PausedTurnRef } from './approvals.ts'
+import type {
+  AgentLoop,
+  AgentLoopFinished,
+  AgentLoopOutcome,
+  AgentLoopPaused,
+  AgentLoopResume,
+  TurnControl,
+  TurnOptions,
+} from './agent-loop.ts'
 import type { Delivery, TurnInbox } from './inbox.ts'
 import type { Model, ModelRef } from './model-catalog.ts'
-import type { HistoryTurn, SessionStore, TurnDetails, TurnRecorder, TurnSnapshot } from './store.ts'
-import type { GetTool } from './tool-catalog.ts'
+import type { PauseRef } from './pauses.ts'
+import type {
+  HistoryTurn,
+  SessionStore,
+  TurnDetails,
+  TurnRecorder,
+  TurnSnapshot,
+  TurnStarted,
+} from './store.ts'
+import type { GetTool, ToolSessionContext } from './tool-catalog.ts'
 import PQueue from 'p-queue'
 import { createTurnInbox } from './inbox.ts'
 import { appendToolResults } from './messages.ts'
+import { prepareResume } from './resume.ts'
 import { getTurnDetails } from './store.ts'
-import { recheckToolCalls } from './tool-plan.ts'
-
-export interface TurnPause extends PausedTurnRef {
-  type: 'tool-approval'
-}
+import { createToolStateStore } from './tool-catalog.ts'
 
 export interface FinishedTurnOutcome extends AgentLoopFinished, TurnDetails {}
 
 export interface PausedTurnOutcome extends AgentLoopPaused, TurnDetails {
-  pause: TurnPause
+  pause: AgentLoopPaused['pause'] & PauseRef
 }
 
 export type Turn = FinishedTurnOutcome | PausedTurnOutcome
@@ -32,7 +44,7 @@ export interface TurnHandle {
 
 type TurnRequest
   = | { type: 'start', prompt: string }
-    | { type: 'resume', pauseRef: PausedTurnRef }
+    | { type: 'resume', pauseRef: PauseRef }
 
 interface TurnExecutionOptions {
   request: TurnRequest
@@ -40,7 +52,8 @@ interface TurnExecutionOptions {
   inbox: TurnInbox
 }
 
-interface TurnExecutionContext {
+export interface TurnExecutionContext {
+  status: 'ready'
   userMessage: UserModelMessage
   history: HistoryTurn[]
   snapshot: TurnSnapshot
@@ -53,10 +66,7 @@ type RunSource
   = | { type: 'current', model: ModelRef }
     | { type: 'snapshot', snapshot: TurnSnapshot }
 
-export interface PrepareRunOptions {
-  sessionId: string
-  profileId: string
-  signal: AbortSignal
+export interface PrepareRunOptions extends ToolSessionContext {
   source: RunSource
 }
 
@@ -68,6 +78,10 @@ export interface PreparedRun {
 
 export interface SessionDefinition {
   resolveModel: (profileId: string, signal: AbortSignal, model?: Model) => Promise<ModelRef>
+  prepareReconciliation: (
+    context: ToolSessionContext,
+    snapshot: TurnSnapshot,
+  ) => Promise<GetTool>
   prepareRun: (options: PrepareRunOptions) => Promise<PreparedRun>
 }
 
@@ -75,10 +89,12 @@ interface SessionDependencies {
   definition: SessionDefinition
   store: SessionStore
   runtimeSignal: AbortSignal
+  setRunning: (turnId: number | null) => void
 }
 
-export function createSession({ definition, store, runtimeSignal }: SessionDependencies) {
+export function createSession({ definition, store, runtimeSignal, setRunning }: SessionDependencies) {
   const { id, profileId } = store
+  const getSessionToolState = createToolStateStore()
   const queue = new PQueue({ concurrency: 1 })
   let accepting = true
   let pendingModelChange: Promise<void> | undefined
@@ -142,54 +158,56 @@ export function createSession({ definition, store, runtimeSignal }: SessionDepen
     })
   }
 
-  async function prepareTurnExecution(request: TurnRequest, signal: AbortSignal): Promise<TurnExecutionContext> {
-    async function prepareRun(source: RunSource): Promise<PreparedRun> {
-      signal.throwIfAborted()
-      const run = await definition.prepareRun({
-        sessionId: id,
-        profileId,
-        signal,
-        source,
-      })
-      signal.throwIfAborted()
-      return run
-    }
-
-    if (request.type === 'start') {
-      const { model, history, lastTurnId } = await store.loadStartContext()
-      const { snapshot, agentLoop } = await prepareRun({ type: 'current', model })
-      const userMessage: UserModelMessage = { role: 'user', content: request.prompt }
-      return {
-        userMessage,
-        history,
-        snapshot,
-        agentLoop,
-        recorder: store.createTurnRecorder(userMessage, snapshot, lastTurnId),
-      }
-    }
-
-    const context = await store.loadResumeContext(request.pauseRef)
-    const { snapshot, agentLoop, getTool } = await prepareRun({ type: 'snapshot', snapshot: context.snapshot })
-    const { toolCallPlans, toolCallIdsToSkip } = await recheckToolCalls(context.recordedToolCalls, getTool, signal)
-    signal.throwIfAborted()
-    const recorder = await context.claimPausedStep(toolCallIdsToSkip)
-
+  function toolContext(signal: AbortSignal): ToolSessionContext {
     return {
-      userMessage: context.userMessage,
-      history: context.history,
-      snapshot,
-      agentLoop,
-      recorder,
-      resume: {
-        completedSteps: context.completedSteps,
-        pausedStep: context.pausedStep,
-        unusedSupplementCount: context.unusedSupplementCount,
-        toolCallPlans,
-      },
+      sessionId: id,
+      profileId,
+      signal,
+      getSessionToolState,
     }
   }
 
-  function createTurn(outcome: AgentLoopOutcome, snapshot: TurnSnapshot, userMessage: UserModelMessage): Turn {
+  async function prepareTurnExecution(
+    request: TurnRequest,
+    signal: AbortSignal,
+    onStart: TurnStarted,
+  ): Promise<TurnExecutionContext | Turn> {
+    if (request.type === 'resume') {
+      const context = await store.loadResumeContext(request.pauseRef)
+      signal.throwIfAborted()
+      return prepareResume({
+        context,
+        definition,
+        tools: toolContext(signal),
+        onStart,
+      })
+    }
+
+    const { model, history, lastTurnId } = await store.loadStartContext()
+    signal.throwIfAborted()
+    const { snapshot, agentLoop } = await definition.prepareRun({
+      ...toolContext(signal),
+      source: { type: 'current', model },
+    })
+    signal.throwIfAborted()
+
+    const userMessage: UserModelMessage = { role: 'user', content: request.prompt }
+    const recorder = store.createTurnRecorder(userMessage, snapshot, lastTurnId, onStart)
+    return {
+      status: 'ready',
+      userMessage,
+      history,
+      snapshot,
+      agentLoop,
+      recorder,
+    }
+  }
+
+  function createTurn(
+    outcome: AgentLoopOutcome,
+    snapshot: TurnSnapshot,
+    userMessage: UserModelMessage,
+  ): Turn {
     const details = getTurnDetails(snapshot, userMessage)
     if (outcome.status === 'paused') {
       return {
@@ -206,15 +224,48 @@ export function createSession({ definition, store, runtimeSignal }: SessionDepen
   }
 
   async function executeTurn({ request, options, inbox }: TurnExecutionOptions): Promise<Turn> {
+    let activeTurnId: number | undefined
+    let cancelError: Error | undefined
+    let onCancel: (() => void) | undefined
+
+    // 轮次写入或接手成功时立即登记。关闭 Runtime 只中止当前执行。
+    const onStart: TurnStarted = (turnId, requestCancellation) => {
+      activeTurnId = turnId
+      setRunning(turnId)
+      if (!options.signal)
+        return
+
+      onCancel = () => {
+        try {
+          requestCancellation()
+        }
+        catch (cause) {
+          cancelError = new Error('无法保存本轮取消请求', { cause })
+        }
+      }
+
+      if (options.signal.aborted)
+        onCancel()
+      else
+        options.signal.addEventListener('abort', onCancel, { once: true })
+    }
+
     try {
       const control = prepareTurnControl(options)
       control.signal.throwIfAborted()
       inbox.activate(control.signal)
 
-      const context = await prepareTurnExecution(request, control.signal)
+      const context = await prepareTurnExecution(request, control.signal, onStart)
+      if (context.status !== 'ready') {
+        context.unusedSupplementCount += inbox.close()
+        return context
+      }
+
       const { userMessage, history, snapshot, agentLoop, recorder, resume } = context
+
       const outcome = await agentLoop({
         ...control,
+        runtimeSignal,
         inputMessages: [
           ...buildHistory(history),
           userMessage,
@@ -224,28 +275,47 @@ export function createSession({ definition, store, runtimeSignal }: SessionDepen
         ...(resume && { resume }),
       })
 
+      runtimeSignal.throwIfAborted()
+      if (cancelError)
+        throw cancelError
       if (outcome.status === 'finished') {
-        await recorder.finish({
+        const end = await recorder.finish({
           reason: outcome.reason,
           text: outcome.text,
           unusedSupplementCount: outcome.unusedSupplementCount,
         })
+        return createTurn({
+          ...outcome,
+          ...end,
+        }, snapshot, userMessage)
       }
 
       return createTurn(outcome, snapshot, userMessage)
     }
     catch (error) {
       inbox.close()
-      throw error
+      if (activeTurnId !== undefined)
+        store.repairInterruptedTurn(activeTurnId)
+
+      throw cancelError ?? error
+    }
+    finally {
+      if (onCancel)
+        options.signal?.removeEventListener('abort', onCancel)
+      setRunning(null)
     }
   }
+
+  const activityWrites = new Set<Promise<void>>()
 
   function recordActivity(): void {
     const at = new Date().toISOString()
 
-    void store.recordActivity(at).catch(() => {
+    const write = store.recordActivity(at).catch(() => {
       process.emitWarning('会话活跃时间更新失败，本轮仍会继续')
     })
+    activityWrites.add(write)
+    void write.finally(() => activityWrites.delete(write))
   }
 
   function startTurn(prompt: string, options: TurnOptions = {}): TurnHandle {
@@ -293,7 +363,7 @@ export function createSession({ definition, store, runtimeSignal }: SessionDepen
     return startTurn(prompt, options).result
   }
 
-  function resumeTurn(pauseRef: PausedTurnRef, options: TurnOptions): Promise<Turn> {
+  function resumeSession(pauseRef: PauseRef, options: TurnOptions): Promise<Turn> {
     ensureAccepting()
     return queue.add(() => executeTurn({
       request: { type: 'resume', pauseRef },
@@ -302,9 +372,10 @@ export function createSession({ definition, store, runtimeSignal }: SessionDepen
     }))
   }
 
-  function dispose(): Promise<void> {
+  async function dispose(): Promise<void> {
     accepting = false
-    return queue.onIdle()
+    await queue.onIdle()
+    await Promise.allSettled(activityWrites)
   }
 
   const session = {
@@ -315,7 +386,11 @@ export function createSession({ definition, store, runtimeSignal }: SessionDepen
     selectModel,
   }
 
-  return { session, resumeTurn, dispose }
+  return {
+    session,
+    resumeSession,
+    dispose,
+  }
 }
 
 export type SessionHandle = ReturnType<typeof createSession>

@@ -83,6 +83,35 @@ it('关闭 Harness 时等待会话读取结束，拒绝正在打开和之后的�
   await expect(harness.openSession(session.id)).rejects.toThrow('Harness 已关闭')
 })
 
+it('模型已返回但轮次尚未提交时收到取消，返回值与历史都保留回答并以 aborted 结束', async () => {
+  const { session, harness, sessionCatalog, model } = await setup()
+  await harness.releaseSession(session.id)
+
+  const controller = new AbortController()
+  const opening = await sessionCatalog.open(session.id)
+  const createRecorder = opening.store.createTurnRecorder
+  opening.store.createTurnRecorder = (...args) => {
+    const recorder = createRecorder(...args)
+    const finish = recorder.finish
+    recorder.finish = (turn) => {
+      controller.abort()
+      return finish(turn)
+    }
+    return recorder
+  }
+  vi.spyOn(sessionCatalog, 'open').mockResolvedValueOnce(opening)
+
+  const reopened = await harness.openSession(session.id)
+  const turn = await reopened.runTurn('提问', { signal: controller.signal })
+
+  expect(turn).toMatchObject({ status: 'finished', reason: 'aborted', text: 'OK' })
+  expect(await harness.getTurns(session.id)).toMatchObject([
+    { reason: 'aborted', text: 'OK' },
+  ])
+  expect(await harness.getSessionState(session.id)).toEqual({ status: 'idle' })
+  expect(model.doStreamCalls).toHaveLength(1)
+})
+
 it('轮次按出队时选定的模型执行，切换前后的结果和历史保留各自的模型', async () => {
   const { session, harness, model, alternate } = await setup()
   const first = session.runTurn('切换前')
@@ -124,4 +153,30 @@ it('切换失败时拒绝依赖这次切换的轮次，下一次切换和提问�
   expect(model.doStreamCalls).toHaveLength(0)
   expect(alternate.doStreamCalls).toHaveLength(1)
   expect((await harness.getTurns(session.id)).map(turn => turn.userMessage.content)).toEqual(['再次提问'])
+})
+
+it('关闭时等目录操作结束再释放执行权，重复关闭与之后的命令共享同一状态', async () => {
+  const { session, harness, sessionCatalog } = await setup()
+  const gate = Promise.withResolvers<void>()
+  const rename = sessionCatalog.rename
+  sessionCatalog.rename = async (id, title) => {
+    await gate.promise
+    await rename(id, title)
+  }
+
+  const renaming = harness.renameSession(session.id, '结束前改名')
+  const closing = harness.close()
+  expect(harness.close()).toBe(closing)
+  try {
+    await expect(harness.listSessions()).rejects.toThrow('Harness 已关闭')
+    await expect(harness.renameSession(session.id, '关闭后改名')).rejects.toThrow('Harness 已关闭')
+    expect(() => sessionCatalog.acquireRuntime(() => undefined)).toThrow('正在被其他 Harness 使用')
+  }
+  finally {
+    gate.resolve()
+    await Promise.all([renaming, closing])
+  }
+
+  const [item] = await sessionCatalog.list()
+  expect(item?.title).toBe('结束前改名')
 })

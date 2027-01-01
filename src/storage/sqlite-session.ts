@@ -1,13 +1,25 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ModelRef } from '../agent/model-catalog.ts'
-import type { ResumeTurnContext, SessionOpening, SessionStore, StartTurnContext, TurnRecorder } from '../agent/store.ts'
+import type {
+  ResumeTurnContext,
+  SessionOpening,
+  SessionStore,
+  StartTurnContext,
+  TurnRecorder,
+} from '../agent/store.ts'
 import { modelRefSchema } from '../agent/model-catalog.ts'
 import { TurnConflictError } from '../agent/store.ts'
-import { loadResumeContext } from './sqlite-approvals.ts'
 import { loadStartContext, readSessionState } from './sqlite-history.ts'
 import { createSqliteTurnRecorder } from './sqlite-recorder.ts'
+import { repairInterruptedTurn } from './sqlite-repair.ts'
+import { loadResumeContext } from './sqlite-resume.ts'
 
-export function openSqliteSession(db: DatabaseSync, id: string): SessionOpening {
+export function openSqliteSession(
+  db: DatabaseSync,
+  id: string,
+  assertOwner: () => void,
+  onRepairFailed: (turnId: number) => void,
+): SessionOpening {
   const { profileId, assertCanOpen } = readSessionState(db, id)
 
   const updateActivity = db.prepare(`
@@ -17,10 +29,12 @@ export function openSqliteSession(db: DatabaseSync, id: string): SessionOpening 
   `)
 
   async function recordActivity(at: string): Promise<void> {
+    assertOwner()
     updateActivity.run({ id, profileId, at })
   }
 
   async function setModel(model: ModelRef): Promise<void> {
+    assertOwner()
     const { provider, modelId } = modelRefSchema.parse(model)
     const result = db.prepare(`
       UPDATE sessions
@@ -49,10 +63,30 @@ export function openSqliteSession(db: DatabaseSync, id: string): SessionOpening 
     profileId,
     recordActivity,
     setModel,
-    loadStartContext: (): Promise<StartTurnContext> => loadStartContext(db, id, profileId),
-    loadResumeContext: (ref): Promise<ResumeTurnContext> => loadResumeContext(db, id, profileId, ref),
-    createTurnRecorder: (message, snapshot, lastTurnId): TurnRecorder =>
-      createSqliteTurnRecorder(db, id, profileId, message, snapshot, lastTurnId),
+    loadStartContext: (): Promise<StartTurnContext> =>
+      loadStartContext(db, id, profileId),
+    loadResumeContext: (ref): Promise<ResumeTurnContext> =>
+      loadResumeContext(db, id, profileId, ref, assertOwner),
+    repairInterruptedTurn(turnId) {
+      assertOwner()
+      try {
+        repairInterruptedTurn(db, id, turnId)
+      }
+      catch {
+        onRepairFailed(turnId)
+      }
+    },
+    createTurnRecorder(userMessage, snapshot, lastTurnId, onStart): TurnRecorder {
+      return createSqliteTurnRecorder(db, {
+        sessionId: id,
+        profileId,
+        userMessage,
+        snapshot,
+        assertOwner,
+        onStart,
+        source: { type: 'new', lastTurnId },
+      })
+    },
   }
 
   return { store, assertCanOpen }

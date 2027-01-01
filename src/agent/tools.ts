@@ -1,15 +1,15 @@
 import type { ToolResultPart } from 'ai'
 import type { RecordProgress, ToolProgress } from './store.ts'
 import type { GetTool, ToolExecutionMode } from './tool-catalog.ts'
-import type { ToolCallPlan } from './tool-plan.ts'
+import type { ToolAction } from './tool-plan.ts'
 import PQueue from 'p-queue'
-import { deniedOutput } from './tool-plan.ts'
 
 interface LocalToolBatch {
-  toolCallPlans: ToolCallPlan[]
+  actions: ToolAction[]
   maxConcurrentTools: number
   getTool: GetTool
   signal: AbortSignal
+  runtimeSignal: AbortSignal
   record: RecordProgress
 }
 
@@ -50,24 +50,34 @@ function groupToolCalls(tasks: ToolTask[]): ToolTask[][] {
 
 export async function runLocalTools(batch: LocalToolBatch): Promise<ToolResultPart[]> {
   const {
-    toolCallPlans,
+    actions,
     getTool,
     maxConcurrentTools,
     signal,
+    runtimeSignal,
     record,
   } = batch
 
-  if (!toolCallPlans.length)
+  if (!actions.length)
     return []
 
   const queue = new PQueue({ concurrency: maxConcurrentTools })
 
-  let failed = false
+  let failure: { error: unknown } | undefined
 
-  function createTask({ call, decision }: ToolCallPlan): ToolTask {
+  function createTask(action: ToolAction): ToolTask {
+    if (action.action === 'reuse') {
+      return {
+        executionMode: 'exclusive',
+        run: async () => action.result,
+      }
+    }
+
+    const { call, recoveryData } = action
     const { toolCallId, toolName } = call
 
     async function finish({ outcome, output }: ToolCompletion): Promise<ToolResultPart> {
+      // 关闭时仍需保存确定的结果，否则重启会把已返回的副作用误判为待核对。
       await record({
         type: 'tool-end',
         toolCallId,
@@ -83,28 +93,15 @@ export async function runLocalTools(batch: LocalToolBatch): Promise<ToolResultPa
       }
     }
 
-    if (decision.action === 'deny') {
-      return {
-        executionMode: 'exclusive',
-
-        run: async () => ({
-          type: 'tool-result',
-          toolCallId,
-          toolName,
-          output: deniedOutput(),
-        }),
-      }
-    }
-
-    if (decision.action !== 'allow')
-      throw new Error('调用尚不可执行')
-
     const tool = getTool(call.toolName)
 
     if (!tool)
       throw new Error('已计划的工具不可用')
 
     function stopped(): Promise<ToolResultPart> {
+      if (runtimeSignal.aborted)
+        return finish(skipped('Harness 已关闭'))
+
       return finish(skipped(signal.aborted ? '用户已停止' : '同一步的其他调用失败'))
     }
 
@@ -112,36 +109,54 @@ export async function runLocalTools(batch: LocalToolBatch): Promise<ToolResultPa
       executionMode: tool.executionMode,
 
       async run() {
-        if (signal.aborted || failed)
+        if (signal.aborted)
           return stopped()
 
-        await record({ type: 'tool-start', toolCallId })
+        await record({
+          type: 'tool-start',
+          toolCallId,
+          reason: action.reason,
+        })
 
-        if (signal.aborted || failed)
+        if (signal.aborted || failure)
           return stopped()
 
-        const output = structuredClone(await tool.execute(call.input))
+        const output = tool.hasSideEffects
+          ? await tool.execute(call.input, recoveryData)
+          : await tool.execute(call.input)
 
-        return finish({ outcome: 'returned', output })
+        return finish({
+          outcome: 'returned',
+          output: structuredClone(output),
+        })
       },
     }
   }
 
   async function runTask(task: ToolTask): Promise<ToolResultPart> {
+    // 同批次写入失败时，尚未进入工具的计划留给下一次恢复。
+    if (failure)
+      throw failure.error
+    runtimeSignal.throwIfAborted()
+
     try {
       return await task.run()
     }
     catch (error) {
-      failed = true
+      failure ??= { error }
       throw error
     }
   }
 
-  const groups = groupToolCalls(toolCallPlans.map(createTask))
+  const groups = groupToolCalls(actions.map(createTask))
 
   const settled: PromiseSettledResult<ToolResultPart>[] = []
 
   for (const group of groups) {
+    if (failure)
+      break
+    runtimeSignal.throwIfAborted()
+
     const jobs = group.map(task => queue.add(() => runTask(task)))
 
     settled.push(...await Promise.allSettled(jobs))

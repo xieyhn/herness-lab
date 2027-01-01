@@ -1,6 +1,8 @@
-import type { FinishReason, ToolCallPart } from 'ai'
-import type { RecordedToolCall } from './approvals.ts'
-import type { GetTool, ToolContext, ToolOutput } from './tool-catalog.ts'
+import type { FinishReason, ToolCallPart, ToolResultPart } from 'ai'
+import type { AttemptReason, SkippedCall, StoredToolCall } from './store.ts'
+import type { GetTool, RecoveryData, ToolContext, ToolOutput } from './tool-catalog.ts'
+
+import { TurnConflictError } from './store.ts'
 
 type Decision
   = { action: 'allow' }
@@ -17,7 +19,15 @@ export type ToolPolicies<Inputs, Resource> = {
 export interface ToolCallPlan {
   call: ToolCallPart
   decision: Decision
+  hasSideEffects: boolean
+  recoveryData?: RecoveryData
+  preview?: string
+  skipOutput?: ToolOutput
 }
+
+export type ToolAction
+  = { action: 'execute', call: ToolCallPart, reason: AttemptReason, recoveryData?: RecoveryData }
+    | { action: 'reuse', result: ToolResultPart }
 
 export function deniedOutput(): ToolOutput {
   return { type: 'error-text', value: '当前请求不允许执行该操作' }
@@ -38,17 +48,48 @@ export function normalizeDecision(result: PolicyResult): Decision {
   }
 }
 
-async function decide(call: ToolCallPart, getTool: GetTool): Promise<Decision> {
-  const tool = getTool(call.toolName)
+async function decide(tool: ReturnType<GetTool>, input: unknown): Promise<Decision> {
   if (!tool)
     return { action: 'deny', reason: '未提供该工具' }
 
   try {
-    return normalizeDecision(await tool.decide(call.input))
+    return normalizeDecision(await tool.decide(input))
   }
   catch {
     return { action: 'deny', reason: '权限检查失败' }
   }
+}
+
+async function prepareCall(
+  call: ToolCallPart,
+  tool: ReturnType<GetTool>,
+  decision: Decision,
+): Promise<ToolCallPlan> {
+  const plan: ToolCallPlan = {
+    call,
+    decision,
+    hasSideEffects: tool?.hasSideEffects ?? false,
+  }
+  if (decision.action === 'deny' || !tool?.hasSideEffects || !tool.prepare)
+    return plan
+
+  try {
+    const prepared = structuredClone(await tool.prepare(call.input))
+    if (prepared.status === 'rejected') {
+      plan.decision = { action: 'deny', reason: '执行前置条件不满足' }
+      plan.skipOutput = prepared.output
+    }
+    else {
+      plan.recoveryData = prepared.recoveryData
+      if (prepared.preview !== undefined)
+        plan.preview = prepared.preview
+    }
+  }
+  catch {
+    plan.decision = { action: 'deny', reason: '工具准备失败' }
+  }
+
+  return plan
 }
 
 export async function planToolCalls(
@@ -63,64 +104,155 @@ export async function planToolCalls(
     if (signal.aborted)
       break
 
+    const tool = getTool(call.toolName)
     let decision: Decision
     if (finishReason !== 'tool-calls')
       decision = { action: 'deny', reason: '模型未要求执行工具' }
     else if (call.dynamic)
       decision = { action: 'deny', reason: '不支持动态调用' }
     else
-      decision = await decide(call, getTool)
+      decision = await decide(tool, call.input)
 
-    toolCallPlans.push({ call, decision })
+    if (!signal.aborted)
+      toolCallPlans.push(await prepareCall(call, tool, decision))
   }
 
   if (signal.aborted) {
     return toolCallsToPlan.map((call): ToolCallPlan => ({
       call,
-      decision: {
-        action: 'deny',
-        reason: '用户已停止',
-      },
+      hasSideEffects: getTool(call.toolName)?.hasSideEffects ?? false,
+      decision: { action: 'deny', reason: '用户已停止' },
     }))
   }
 
   return toolCallPlans
 }
 
-export async function recheckToolCalls(
-  recordedToolCalls: RecordedToolCall[],
-  getTool: GetTool,
-  signal: AbortSignal,
-): Promise<{ toolCallPlans: ToolCallPlan[], toolCallIdsToSkip: string[] }> {
-  const toolCallPlans: ToolCallPlan[] = []
-  const toolCallIdsToSkip: string[] = []
-  for (const saved of recordedToolCalls) {
-    signal.throwIfAborted()
-    const { toolCallId, toolName, input, permission, approvalRequest } = saved
-    const call: ToolCallPart = {
-      type: 'tool-call',
+function reuse({ toolCallId, toolName }: Pick<ToolCallPart, 'toolName' | 'toolCallId'>, output: ToolOutput): ToolAction {
+  return {
+    action: 'reuse',
+    result: {
+      type: 'tool-result',
       toolCallId,
       toolName,
-      input,
+      output,
+    },
+  }
+}
+
+export function planExecution(plan: ToolCallPlan): ToolAction {
+  const { call, decision, recoveryData, skipOutput } = plan
+
+  if (decision.action === 'deny')
+    return reuse(call, skipOutput ?? deniedOutput())
+  if (decision.action !== 'allow')
+    throw new Error('调用尚未获准执行')
+
+  return {
+    action: 'execute',
+    reason: 'initial',
+    call,
+    ...(recoveryData !== undefined && { recoveryData }),
+  }
+}
+
+type ToolAccess
+  = { action: 'allow', tool: NonNullable<ReturnType<GetTool>> }
+    | { action: 'deny' }
+    | { action: 'ask' }
+    | { action: 'rejected' }
+
+export function hasPendingToolWork(call: StoredToolCall): boolean {
+  return call.status === 'planned' || call.status === 'started'
+}
+
+export function needsReconciliation(call: StoredToolCall): boolean {
+  return call.status === 'started' && call.hasSideEffects
+}
+
+// 审批只授权指定用途。执行许可不允许直接读取外部回执。
+export async function recheckTool(saved: StoredToolCall, getTool: GetTool): Promise<ToolAccess> {
+  const purpose = needsReconciliation(saved)
+    ? 'reconcile'
+    : 'execute'
+  const approval = saved.approvalRequest?.purpose === purpose
+    ? saved.approvalRequest
+    : null
+  if (approval?.decision === 'rejected')
+    return { action: 'rejected' }
+  if (approval && !approval.decision)
+    throw new TurnConflictError('还有未答复的审批请求')
+
+  const tool = getTool(saved.toolName)
+  if (!tool || tool.hasSideEffects !== saved.hasSideEffects || saved.permission === 'deny')
+    return { action: 'deny' }
+
+  const current = await tool.decide(saved.input)
+  const decision = normalizeDecision(current)
+  if (decision.action === 'deny')
+    return { action: 'deny' }
+  if (decision.action === 'ask' && !approval)
+    return { action: 'ask' }
+
+  return { action: 'allow', tool }
+}
+
+interface ResumeActions {
+  actions: ToolAction[]
+  skipped: SkippedCall[]
+  approvalRequired: string[]
+}
+
+export async function recheckToolCalls(
+  calls: StoredToolCall[],
+  getTool: GetTool,
+  signal: AbortSignal,
+): Promise<ResumeActions> {
+  const actions: ToolAction[] = []
+  const skipped: SkippedCall[] = []
+  const approvalRequired: string[] = []
+
+  for (const saved of calls) {
+    signal.throwIfAborted()
+    const { toolCallId, toolName, input, recoveryData, status } = saved
+
+    if (!hasPendingToolWork(saved)) {
+      if (!saved.modelOutput)
+        throw new TurnConflictError('已结束的调用缺少模型可见结果')
+      actions.push(reuse(saved, saved.modelOutput))
+      continue
     }
-    const approved = permission === 'ask' && approvalRequest?.decision === 'approved'
-    let allowed = false
+    if (needsReconciliation(saved))
+      throw new TurnConflictError('工具结果尚未确认，禁止重复执行')
 
-    // 已拒绝的调用不可放行。原先直接允许的调用没有审批，不能满足新增的审批要求。
-    if (permission === 'allow' || approved) {
-      const current = await decide(call, getTool)
-      allowed = current.action === 'allow' || (current.action === 'ask' && approved)
+    const access = await recheckTool(saved, getTool)
+    if (access.action === 'ask') {
+      approvalRequired.push(toolCallId)
+      continue
+    }
+    if (access.action !== 'allow') {
+      const output: ToolOutput = access.action === 'rejected'
+        ? { type: 'error-text', value: '用户拒绝了本次操作，操作未执行。' }
+        : deniedOutput()
+      skipped.push({ toolCallId, output })
+      actions.push(reuse(saved, output))
+      continue
     }
 
-    if (!allowed && permission !== 'deny')
-      toolCallIdsToSkip.push(toolCallId)
-
-    toolCallPlans.push({
-      call,
-      decision: allowed
-        ? { action: 'allow' }
-        : { action: 'deny', reason: '未获执行许可' },
+    actions.push({
+      action: 'execute',
+      reason: status === 'planned'
+        ? 'initial'
+        : 'retry',
+      call: {
+        type: 'tool-call',
+        toolCallId,
+        toolName,
+        input,
+      },
+      ...(recoveryData !== undefined && { recoveryData }),
     })
   }
-  return { toolCallPlans, toolCallIdsToSkip }
+
+  return { actions, skipped, approvalRequired }
 }

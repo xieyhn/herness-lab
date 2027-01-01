@@ -1,6 +1,7 @@
-import type { PausedTurnRef } from '../src/agent/approvals.ts'
+import type { PauseRef } from '../src/agent/pauses.ts'
 import type { ToolContext, ToolInputs } from '../src/agent/tool-catalog.ts'
 import type { Profile } from '../src/harness.ts'
+import { randomUUID } from 'node:crypto'
 import { mkdtempDisposableSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,11 +9,13 @@ import { DatabaseSync } from 'node:sqlite'
 import { MockLanguageModelV4 } from 'ai/test'
 import { assert, expect, it, vi } from 'vitest'
 import z from 'zod'
+import { hasPendingApproval } from '../src/agent/approvals.ts'
 import { IncompleteTurnError, TurnConflictError } from '../src/agent/store.ts'
 import { defineTool } from '../src/agent/tool-catalog.ts'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { batchModel, scriptedModel, toolModel } from './model.ts'
+import { getPause } from './pause.ts'
 
 function query(n: number, toolName = 'lookup') {
   return {
@@ -25,6 +28,7 @@ function setup(model = toolModel('lookup', { n: 0 })) {
   const parse = vi.fn((n: number) => n + 1)
   const executed: string[] = []
   const tool = defineTool({
+    hasSideEffects: false,
     description: '查询编号',
     inputSchema: z.strictObject({
       n: z.number().transform(parse),
@@ -65,13 +69,19 @@ function setup(model = toolModel('lookup', { n: 0 })) {
   }
 }
 
-async function decide(h: ReturnType<typeof createHarness>, sessionId: string, reject?: string): Promise<PausedTurnRef> {
-  const details = await h.getStepApprovalDetails(sessionId)
-  assert.ok(details)
+async function decide(
+  h: ReturnType<typeof createHarness>,
+  sessionId: string,
+  reject?: string,
+): Promise<PauseRef> {
+  const details = await getPause(h, sessionId)
+  assert.ok(details?.reason === 'tool-approval')
+
   for (const { approvalRequest, toolCallId } of details.calls) {
     if (approvalRequest?.decision !== null)
       continue
-    await h.decideApproval(sessionId, {
+
+    await h.decideApproval(details, {
       id: approvalRequest.id,
       decision: toolCallId === reject
         ? 'rejected'
@@ -80,8 +90,52 @@ async function decide(h: ReturnType<typeof createHarness>, sessionId: string, re
       comment: 'internal-note',
     })
   }
-  return { sessionId, turnId: details.turnId, stepNo: details.stepNo }
+
+  return { sessionId, pauseId: details.pauseId }
 }
+
+it('等待审批和已答复的暂停在启动时立即可查，工具只在宿主继续后执行', async () => {
+  using db = new DatabaseSync(':memory:')
+  const { open, executed, model } = setup()
+  const first = open(db)
+  const session = await first.createSession({ profileId: 'demo' })
+  const turn = await session.runTurn('查询')
+  assert.ok(turn.status === 'paused')
+
+  await first.close()
+
+  const pause = {
+    sessionId: session.id,
+    turnId: turn.pause.turnId,
+    reason: 'tool-approval',
+    pauseId: turn.pause.pauseId,
+  }
+
+  {
+    await using waiting = open(db)
+    expect(await waiting.getSessionState(session.id)).toMatchObject({
+      status: 'paused',
+      pause: { ...pause, status: 'waiting' },
+    })
+
+    await decide(waiting, session.id)
+
+    expect(await getPause(waiting, session.id)).toMatchObject({ ...pause, status: 'ready' })
+  }
+
+  await using ready = open(db)
+  expect(await getPause(ready, session.id)).toMatchObject({ ...pause, status: 'ready' })
+  expect(await ready.getTurns(session.id)).toEqual([])
+  expect(executed).toEqual([])
+  expect(model.doStreamCalls).toHaveLength(1)
+
+  const resumed = await ready.resumeSession(turn.pause)
+
+  expect(resumed.status).toBe('finished')
+  expect(executed).toEqual(['原资源-1'])
+  expect(await ready.getSessionState(session.id)).toEqual({ status: 'idle' })
+  expect((await ready.listSessions())[0]?.state).toEqual({ status: 'idle' })
+})
 
 it('重开分支后沿用原模型、指令、步数和历史，补充及工具结果只进入上下文一次', async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'resume-'))
@@ -140,8 +194,14 @@ it('重开分支后沿用原模型、指令、步数和历史，补充及工具�
 
   using db = new DatabaseSync(file)
   await using h = open(db, 1)
+
+  expect(await getPause(h, pauseRef.sessionId)).toMatchObject({
+    ...pauseRef,
+    status: 'ready',
+  })
+
   const onText = vi.fn()
-  const turn = await h.resumeTurn(pauseRef, { onText })
+  const turn = await h.resumeSession(pauseRef, { onText })
   expect(onText).toHaveBeenCalledWith('OK')
   const details = {
     userMessage: { role: 'user', content: '继续' },
@@ -195,10 +255,89 @@ it('重开分支后沿用原模型、指令、步数和历史，补充及工具�
   expect(history[1]?.steps[1]?.supplements).toEqual([
     { role: 'user', content: '补充' },
   ])
-  expect(await h.getStepApprovalDetails(pauseRef.sessionId)).toBeNull()
+  expect(await getPause(h, pauseRef.sessionId)).toBeNull()
 })
 
-it('恢复时逐次复核，拒绝、撤权、改为需要审批和移除的工具均不执行', async () => {
+it('同一步先重试模型再恢复审批，保留原补充且只执行一次工具', async () => {
+  using db = new DatabaseSync(':memory:')
+  const model = scriptedModel((prompt) => {
+    const hasSupplement = prompt.filter(message => message.role === 'user').length === 2
+
+    return hasSupplement && prompt.at(-1)?.role === 'user'
+      ? [
+          query(0),
+        ]
+      : []
+  })
+  const { open, executed } = setup(model)
+  const first = open(db)
+  const session = await first.createSession({ profileId: 'demo' })
+
+  db.exec(`
+    CREATE TEMP TRIGGER interrupt BEFORE UPDATE OF finish_reason ON steps
+    WHEN NEW.step_no = 2 BEGIN SELECT RAISE(ABORT, '第二步响应保存中断'); END;
+  `)
+
+  const handle = session.startTurn('检查依赖')
+  const delivery = handle.steer('查询第一个依赖')
+  await expect(handle.result).rejects.toThrow('第二步响应保存中断')
+  expect(await delivery).toEqual({ status: 'included', step: 2 })
+
+  await first.close()
+
+  db.exec('DROP TRIGGER interrupt')
+
+  await using next = open(db)
+  const interrupted = await getPause(next, session.id)
+  assert.ok(interrupted?.reason === 'model-interruption')
+  expect(interrupted).toMatchObject({ stepNo: 2, status: 'ready', attemptCount: 1 })
+  expect(model.doStreamCalls).toHaveLength(2)
+
+  const retried = await next.resumeSession(interrupted)
+  assert.ok(retried.status === 'paused')
+  expect(retried.pause).toMatchObject({ reason: 'tool-approval', stepNo: 2 })
+  const ref = await decide(next, session.id)
+  expect(ref.pauseId).not.toBe(interrupted.pauseId)
+  await expect(next.resumeSession(interrupted)).rejects.toBeInstanceOf(TurnConflictError)
+
+  expect(executed).toEqual([])
+  expect(model.doStreamCalls).toHaveLength(3)
+
+  const prompt = model.doStreamCalls[1]?.prompt
+  expect(model.doStreamCalls[2]?.prompt).toStrictEqual(prompt)
+
+  const turn = await next.resumeSession(ref)
+  expect(turn).toMatchObject({ status: 'finished', reason: 'stop' })
+  expect(executed).toEqual(['原资源-1'])
+  expect(model.doStreamCalls).toHaveLength(4)
+
+  const last = model.doStreamCalls[3]?.prompt
+  expect(last?.slice(0, -2)).toStrictEqual(prompt)
+  expect(last?.slice(-2)).toMatchObject([
+    {
+      role: 'assistant',
+      content: [
+        { type: 'tool-call', toolCallId: 'call-2' },
+      ],
+    },
+    {
+      role: 'tool',
+      content: [
+        { type: 'tool-result', toolCallId: 'call-2' },
+      ],
+    },
+  ])
+
+  const [saved] = await next.getTurns(session.id)
+  expect(saved?.steps.map(step => step.modelAttempts.length)).toEqual([1, 2, 1])
+  expect(saved?.steps.map(step => step.model.inputCount)).toEqual([1, 3, 5])
+  expect(saved?.steps[1]?.supplements).toEqual([
+    { role: 'user', content: '查询第一个依赖' },
+  ])
+  expect(saved?.steps[1]?.localCalls[0]?.attempts).toHaveLength(1)
+})
+
+it('恢复时只为新增审批要求再次暂停，原拒绝、撤权和移除的工具均不执行', async () => {
   const calls = [
     query(0),
     query(1),
@@ -232,11 +371,23 @@ it('恢复时逐次复核，拒绝、撤权、改为需要审批和移除的工�
     },
   }
 
-  expect(await h.resumeTurn(pauseRef)).toMatchObject({ status: 'finished', reason: 'stop' })
-  expect(executed).toEqual(['原资源-2', '原资源-7'])
+  const paused = await h.resumeSession(pauseRef)
+  assert.ok(paused.status === 'paused')
+  expect(paused.pause.pauseId).not.toBe(pauseRef.pauseId)
+  expect(executed).toEqual([])
+
+  const details = await getPause(h, session.id)
+  assert.ok(details?.reason === 'tool-approval')
+  const pending = details.calls.filter(hasPendingApproval)
+  expect(pending.map(call => call.toolCallId)).toEqual(['call-1'])
+
+  const fresh = await decide(h, session.id)
+  expect(await h.resumeSession(fresh)).toMatchObject({ status: 'finished', reason: 'stop' })
+  expect(executed).toEqual(['原资源-1', '原资源-2', '原资源-7'])
+
   const [saved] = await h.getTurns(session.id)
   expect(saved?.steps[0]?.localCalls.map(c => c.outcome)).toEqual([
-    'skipped',
+    'returned',
     'returned',
     'skipped',
     'skipped',
@@ -250,6 +401,14 @@ it('恢复时逐次复核，拒绝、撤权、改为需要审批和移除的工�
     role: 'tool',
     content: calls.map((_, i) => ({ toolCallId: `call-${i + 1}` })),
   })
+  expect(request?.prompt.at(-1)).toMatchObject({
+    content: expect.arrayContaining([
+      expect.objectContaining({
+        toolCallId: 'call-3',
+        output: { type: 'error-text', value: '用户拒绝了本次操作，操作未执行。' },
+      }),
+    ]),
+  })
   expect(JSON.stringify(request)).not.toContain('internal-note')
 })
 
@@ -260,17 +419,79 @@ async function approveQuery(h: ReturnType<typeof createHarness>) {
   return { session, ref }
 }
 
-it('并发重开时，旧步骤和普通打开各自失败，有效恢复只执行一次', async () => {
+it('重开后同名工具改为有副作用，原只读审批不能用于执行新工具', async () => {
+  using db = new DatabaseSync(':memory:')
+  const { open, model } = setup()
+
+  async function approveRead() {
+    await using previous = open(db)
+
+    return (await approveQuery(previous)).ref
+  }
+
+  const ref = await approveRead()
+
+  const execute = vi.fn(async () => ({ type: 'text' as const, value: '已修改' }))
+  const lookup = defineTool({
+    description: '查询并修改记录',
+    inputSchema: z.strictObject({
+      n: z.number(),
+    }),
+    hasSideEffects: true,
+    execute,
+
+    async reconcile() {
+      return { status: 'unresolved' as const, reason: '尚未核对' }
+    },
+  })
+  const h = createHarness({
+    sessionCatalog: createSqliteSessionCatalog(db),
+    models: [model],
+    tools: { lookup },
+    resolveProfile: async () => ({
+      defaultModel: model,
+      instructions: '查询并修改',
+      resource: {},
+      tools: { lookup: 'ask' },
+    }),
+  })
+
+  try {
+    const turn = await h.resumeSession(ref)
+    expect(turn).toMatchObject({ status: 'finished', reason: 'stop' })
+    expect(execute).not.toHaveBeenCalled()
+
+    const [saved] = await h.getTurns(ref.sessionId)
+    expect(saved?.steps[0]?.localCalls[0]?.outcome).toBe('skipped')
+    expect(model.doStreamCalls[1]?.prompt.at(-1)).toMatchObject({
+      role: 'tool',
+      content: [
+        {
+          toolCallId: 'call-1',
+          output: { type: 'error-text' },
+        },
+      ],
+    })
+  }
+  finally {
+    await h.close()
+  }
+})
+
+it('并发重开时，错误暂停引用和普通打开各自失败，有效恢复只执行一次', async () => {
   const { open, executed, model } = setup()
   using db = new DatabaseSync(':memory:')
   await using h = open(db)
   const { session, ref } = await approveQuery(h)
   await h.releaseSession(session.id)
 
-  const stale = h.resumeTurn({ ...ref, stepNo: ref.stepNo + 1 })
-  const valid = h.resumeTurn(ref)
+  const stale = h.resumeSession({
+    ...ref,
+    pauseId: randomUUID(),
+  })
+  const valid = h.resumeSession(ref)
   const ordinary = h.openSession(session.id)
-  const duplicate = h.resumeTurn(ref)
+  const duplicate = h.resumeSession(ref)
   await Promise.all([
     expect(stale).rejects.toBeInstanceOf(TurnConflictError),
     expect(ordinary).rejects.toBeInstanceOf(IncompleteTurnError),
@@ -290,7 +511,7 @@ it('暂停时打开失败不影响同时提交的恢复', async () => {
   await h.releaseSession(session.id)
 
   const ordinary = h.openSession(session.id)
-  const resume = h.resumeTurn(ref)
+  const resume = h.resumeSession(ref)
   await Promise.all([
     expect(ordinary).rejects.toBeInstanceOf(IncompleteTurnError),
     expect(resume).resolves.toMatchObject({ status: 'finished' }),
@@ -307,7 +528,7 @@ it('轮次取消后，过期的恢复请求不阻止同一会话的并发打开'
   await expect(h.openSession(session.id)).rejects.toBeInstanceOf(IncompleteTurnError)
   await h.cancelTurn(ref)
 
-  const stale = h.resumeTurn(ref)
+  const stale = h.resumeSession(ref)
   const first = h.openSession(session.id)
   const second = h.openSession(session.id)
   const [, a, b] = await Promise.all([
@@ -327,12 +548,15 @@ it('已打开会话按提交顺序先恢复，再执行紧随其后的提问', a
   const { session, ref } = await approveQuery(h)
 
   const [resumed, next] = await Promise.all([
-    h.resumeTurn(ref),
+    h.resumeSession(ref),
     session.runTurn('再次查询'),
   ])
   expect(resumed.status).toBe('finished')
   assert.ok(next.status === 'paused')
-  expect(next.pause.turnId).not.toBe(ref.turnId)
+  const [saved] = await h.getTurns(session.id)
+  assert.ok(saved)
+  expect(next.pause.turnId).not.toBe(saved.id)
+  expect(next.pause.pauseId).not.toBe(ref.pauseId)
   expect(executed).toEqual(['原资源-1'])
   expect(model.doStreamCalls).toHaveLength(3)
 })
@@ -344,7 +568,7 @@ it('回收已打开的会话时等待先提交的恢复完成，回收期间的�
   const { session, ref } = await approveQuery(h)
 
   const [resumed, , first, second] = await Promise.all([
-    h.resumeTurn(ref),
+    h.resumeSession(ref),
     h.releaseSession(session.id),
     h.openSession(session.id),
     h.openSession(session.id),
@@ -356,47 +580,164 @@ it('回收已打开的会话时等待先提交的恢复完成，回收期间的�
   expect(await h.getTurns(session.id)).toHaveLength(1)
 })
 
-it('两个连接同时恢复同一步，只执行一次工具和一次后续模型请求', async () => {
-  using root = mkdtempDisposableSync(join(tmpdir(), 'claim-'))
-  const file = join(root.path, 'session.sqlite')
+it('同一会话同时收到两次继续，过期请求不能重复执行工具和后续模型请求', async () => {
+  using db = new DatabaseSync(':memory:')
   const { open, executed, model } = setup()
-  using db1 = new DatabaseSync(file)
-  using db2 = new DatabaseSync(file)
-  await using a = open(db1)
-  await using b = open(db2)
-  const session = await a.createSession({ profileId: 'demo' })
-  await session.runTurn('并发')
-  const pauseRef = await decide(a, session.id)
-  const results = await Promise.allSettled([
-    a.resumeTurn(pauseRef),
-    b.resumeTurn(pauseRef),
+  await using h = open(db)
+  const { ref } = await approveQuery(h)
+
+  await Promise.all([
+    expect(h.resumeSession(ref)).resolves.toMatchObject({ status: 'finished' }),
+    expect(h.resumeSession(ref)).rejects.toBeInstanceOf(TurnConflictError),
   ])
-  expect(results.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected'])
+
   expect(executed).toEqual(['原资源-1'])
   expect(model.doStreamCalls).toHaveLength(2)
-  expect(await b.getTurns(session.id)).toHaveLength(1)
+  expect(await h.getTurns(ref.sessionId)).toHaveLength(1)
 })
 
-it('同一轮再次暂停后，旧步骤不能恢复新请求，达到原步数上限时停止', async () => {
+it('同一次审批并发答复，继续与取消竞争时只保留一个审批决定和一个终态', async () => {
+  using db = new DatabaseSync(':memory:')
+  const { open, executed } = setup()
+  await using h = open(db)
+  const session = await h.createSession({ profileId: 'demo' })
+  await session.runTurn('并发处理')
+  const pause = await getPause(h, session.id)
+  assert.ok(pause?.reason === 'tool-approval')
+  const request = pause.calls[0]?.approvalRequest
+  assert.ok(request)
+
+  const replies = await Promise.allSettled([
+    h.decideApproval(pause, {
+      id: request.id,
+      decision: 'approved',
+      decidedBy: 'alice',
+    }),
+    h.decideApproval(pause, {
+      id: request.id,
+      decision: 'rejected',
+      decidedBy: 'bob',
+    }),
+  ])
+
+  expect(replies.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected'])
+
+  const approved = replies[0].status === 'fulfilled'
+  const ready = await getPause(h, session.id)
+  assert.ok(ready?.reason === 'tool-approval')
+  expect(ready.status).toBe('ready')
+  expect(ready.calls[0]?.approvalRequest).toMatchObject(approved
+    ? { decision: 'approved', decidedBy: 'alice' }
+    : { decision: 'rejected', decidedBy: 'bob' })
+
+  const actions = await Promise.allSettled([
+    h.resumeSession(pause),
+    h.cancelTurn(pause),
+  ])
+
+  expect(actions.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected'])
+
+  const resumed = actions[0].status === 'fulfilled'
+  expect(db.prepare('SELECT status FROM turn_pauses WHERE id = ?').get(pause.pauseId)?.status)
+    .toBe(resumed ? 'resumed' : 'cancelled')
+  expect(executed).toHaveLength(resumed && approved
+    ? 1
+    : 0)
+  expect(await h.getTurns(session.id)).toMatchObject([
+    {
+      reason: resumed ? 'stop' : 'aborted',
+    },
+  ])
+  expect(await getPause(h, session.id)).toBeNull()
+})
+
+it('同一轮再次审批会创建独立暂停，旧引用不能答复、取消或恢复，达到原步数上限时停止', async () => {
   const { open, executed, model } = setup(scriptedModel(() => [
     query(0),
   ]))
   using db = new DatabaseSync(':memory:')
   await using h = open(db, 2)
   const session = await h.createSession({ profileId: 'demo' })
-  await session.runTurn('重复查询')
+  const started = await session.runTurn('重复查询')
+  assert.ok(started.status === 'paused')
   const first = await decide(h, session.id)
-  const secondPause = await h.resumeTurn(first)
+  const secondPause = await h.resumeSession(first)
   assert.ok(secondPause.status === 'paused')
-  expect(secondPause.pause).toEqual({ ...first, type: 'tool-approval', stepNo: 2 })
+  expect(secondPause.pause).toMatchObject({
+    sessionId: session.id,
+    turnId: started.pause.turnId,
+    reason: 'tool-approval',
+    stepNo: 2,
+  })
+  expect(secondPause.pause.pauseId).not.toBe(first.pauseId)
   expect(secondPause.steps).toHaveLength(1)
   expect(executed).toHaveLength(1)
+
+  const waiting = await getPause(h, session.id)
+  assert.ok(waiting?.reason === 'tool-approval')
+  const request = waiting.calls[0]?.approvalRequest
+  assert.ok(request)
+
+  await expect(h.decideApproval(first, {
+    id: request.id,
+    decision: 'approved',
+    decidedBy: 'reviewer',
+  })).rejects.toBeInstanceOf(TurnConflictError)
+  await expect(h.cancelTurn(first)).rejects.toBeInstanceOf(TurnConflictError)
+  expect(await getPause(h, session.id)).toEqual(waiting)
+
   await decide(h, session.id)
-  await expect(h.resumeTurn(first)).rejects.toThrow()
-  const turn = await h.resumeTurn(secondPause.pause)
+  await expect(h.resumeSession(first)).rejects.toBeInstanceOf(TurnConflictError)
+
+  const turn = await h.resumeSession(secondPause.pause)
   expect(turn).toMatchObject({ status: 'finished', reason: 'step-limit' })
   expect(turn.steps).toHaveLength(2)
   expect(executed).toHaveLength(2)
+  expect(model.doStreamCalls).toHaveLength(2)
+  expect(db.prepare('SELECT id, status FROM turn_pauses ORDER BY step_id').all()).toEqual([
+    { id: first.pauseId, status: 'resumed' },
+    { id: secondPause.pause.pauseId, status: 'resumed' },
+  ])
+})
+
+it('模型在拒绝后用新调用 ID 再次提出相同请求，第二次调用独立审批', async () => {
+  using db = new DatabaseSync(':memory:')
+  const { open, executed, model } = setup(scriptedModel(() => [
+    query(0),
+  ]))
+  await using h = open(db, 2)
+  const session = await h.createSession({ profileId: 'demo' })
+  await session.runTurn('查询')
+  const rejected = await decide(h, session.id, 'call-1')
+
+  const next = await h.resumeSession(rejected)
+
+  assert.ok(next.status === 'paused')
+  expect(model.doStreamCalls[1]?.prompt.at(-1)).toMatchObject({
+    role: 'tool',
+    content: [
+      {
+        toolCallId: 'call-1',
+        output: { type: 'error-text', value: '用户拒绝了本次操作，操作未执行。' },
+      },
+    ],
+  })
+  expect(executed).toEqual([])
+  expect(await getPause(h, session.id)).toMatchObject({
+    reason: 'tool-approval',
+    status: 'waiting',
+    calls: [
+      {
+        toolCallId: 'call-2',
+        approvalRequest: { decision: null, purpose: 'execute' },
+      },
+    ],
+  })
+
+  const approved = await decide(h, session.id)
+  const turn = await h.resumeSession(approved)
+  expect(turn).toMatchObject({ status: 'finished', reason: 'step-limit' })
+  expect(executed).toEqual(['原资源-1'])
   expect(model.doStreamCalls).toHaveLength(2)
 })
 
@@ -407,16 +748,16 @@ it('恢复前已取消或原模型被禁用，保留暂停供后续处理', asyn
   const session = await h.createSession({ profileId: 'demo' })
   await session.runTurn('检查')
   const pauseRef = await decide(h, session.id)
-  await expect(h.resumeTurn(pauseRef, {
+  await expect(h.resumeSession(pauseRef, {
     signal: AbortSignal.abort(),
   })).rejects.toThrow()
   profile.defaultModel = alternate
-  await expect(h.resumeTurn(pauseRef)).rejects.toThrow()
-  expect(await h.getStepApprovalDetails(session.id)).toMatchObject(pauseRef)
+  await expect(h.resumeSession(pauseRef)).rejects.toThrow()
+  expect(await getPause(h, session.id)).toMatchObject(pauseRef)
   expect(executed).toEqual([])
   expect(model.doStreamCalls).toHaveLength(1)
   profile.defaultModel = model
-  expect(await h.resumeTurn(pauseRef)).toMatchObject({ status: 'finished', reason: 'stop' })
+  expect(await h.resumeSession(pauseRef)).toMatchObject({ status: 'finished', reason: 'stop' })
   expect(executed).toEqual(['原资源-1'])
 })
 
@@ -434,7 +775,7 @@ it('复核过程中取消轮次，旧的恢复请求不能接手', async () => {
     await proceed.promise
     return 'ask' as const
   }
-  const resume = h.resumeTurn(pauseRef)
+  const resume = h.resumeSession(pauseRef)
   await entered.promise
   expect(db.isTransaction).toBe(false)
   await h.cancelTurn(pauseRef)
@@ -455,19 +796,20 @@ it('接手时保存拒绝结果失败可重试，此前没有启动任何工具'
   const session = await h.createSession({ profileId: 'demo' })
   await session.runTurn('查询')
   const pauseRef = await decide(h, session.id, 'call-2')
-  const before = await h.getStepApprovalDetails(session.id)
+  const before = await getPause(h, session.id)
   profile.tools.lookup = 'allow'
   db.exec(`
     CREATE TRIGGER fail_skip BEFORE UPDATE ON tool_calls
     WHEN NEW.status = 'skipped'
     BEGIN SELECT RAISE(ABORT, 'skip failed'); END;
   `)
-  await expect(h.resumeTurn(pauseRef)).rejects.toThrow('skip failed')
+  await expect(h.resumeSession(pauseRef)).rejects.toThrow('skip failed')
   expect(db.isTransaction).toBe(false)
   expect(executed).toEqual([])
-  expect(await h.getStepApprovalDetails(session.id)).toEqual(before)
+  expect(await getPause(h, session.id)).toEqual(before)
+
   db.exec('DROP TRIGGER fail_skip')
-  expect(await h.resumeTurn(pauseRef)).toMatchObject({ status: 'finished', reason: 'stop' })
+  expect(await h.resumeSession(pauseRef)).toMatchObject({ status: 'finished', reason: 'stop' })
   expect(executed).toEqual(['原资源-1'])
   expect(model.doStreamCalls).toHaveLength(2)
 })
@@ -490,14 +832,16 @@ it('恢复后的新调用仍受原固定权限限制，不能沿用上一次审�
   await session.runTurn('限制')
   const first = await decide(h, session.id)
   profile.tools = { lookup: 'allow', removed: 'allow' }
-  const turn = await h.resumeTurn(first)
+  const turn = await h.resumeSession(first)
   expect(turn.status).toBe('paused')
-  const details = await h.getStepApprovalDetails(session.id)
-  expect(details?.calls.map(c => c.permission)).toEqual(['deny', 'ask'])
-  expect(details?.calls[1]?.approvalRequest?.decision).toBeNull()
+
+  const details = await getPause(h, session.id)
+  assert.ok(details?.reason === 'tool-approval')
+  expect(details.calls.map(c => c.permission)).toEqual(['deny', 'ask'])
+  expect(details.calls[1]?.approvalRequest?.decision).toBeNull()
   expect(executed).toEqual(['原资源-1'])
   const second = await decide(h, session.id)
-  expect(await h.resumeTurn(second)).toMatchObject({ status: 'finished', reason: 'stop' })
+  expect(await h.resumeSession(second)).toMatchObject({ status: 'finished', reason: 'stop' })
   expect(executed).toEqual(['原资源-1', '原资源-3'])
 })
 
@@ -511,7 +855,7 @@ it('复核函数修改参数副本不影响执行，接手后收到取消则跳�
     input.n = 99
     return 'ask'
   }
-  await h.resumeTurn(await decide(h, session.id))
+  await h.resumeSession(await decide(h, session.id))
   expect(executed).toEqual(['原资源-1'])
   await session.runTurn('接手时取消')
   const next = await decide(h, session.id)
@@ -521,11 +865,11 @@ it('复核函数修改参数副本不影响执行，接手后收到取消则跳�
     return 0
   })
   db.exec(`
-    CREATE TRIGGER stop_after_claim AFTER UPDATE OF pause_reason ON steps
-    WHEN OLD.pause_reason IS NOT NULL AND NEW.pause_reason IS NULL
+    CREATE TRIGGER stop_after_claim AFTER UPDATE OF status ON turn_pauses
+    WHEN OLD.status = 'ready' AND NEW.status = 'resumed'
     BEGIN SELECT stop_resume(); END;
   `)
-  const aborted = await h.resumeTurn(next, { signal: controller.signal })
+  const aborted = await h.resumeSession(next, { signal: controller.signal })
   expect(aborted).toMatchObject({ status: 'finished', reason: 'aborted' })
   expect(executed).toEqual(['原资源-1'])
   expect((await h.getTurns(session.id))[1]?.steps[0]?.localCalls[0]?.outcome).toBe('skipped')

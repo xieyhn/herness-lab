@@ -1,10 +1,14 @@
+import type { ToolApprovalPause } from '../src/agent/pauses.ts'
+import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { assert, expect, it, onTestFinished, vi } from 'vitest'
 import { hasPendingApproval } from '../src/agent/approvals.ts'
+import { TurnConflictError } from '../src/agent/store.ts'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { orderTools } from '../src/tools/orders.ts'
 import { scriptedModel } from './model.ts'
+import { getPause } from './pause.ts'
 
 async function setup() {
   const db = new DatabaseSync(':memory:')
@@ -75,18 +79,34 @@ async function setup() {
   }
 }
 
+async function approvalPause(
+  h: ReturnType<typeof createHarness>,
+  sessionId: string,
+): Promise<ToolApprovalPause> {
+  const pause = await getPause(h, sessionId)
+  assert.ok(pause?.reason === 'tool-approval')
+
+  return pause
+}
+
 it('释放会话后仍能逐项答复，部分答复不可恢复，答复齐全也不会自动执行', async () => {
   const { h, session, model, execute, pauseRef } = await setup()
   await h.releaseSession(session.id)
-  const details = await h.getStepApprovalDetails(session.id)
-  assert.ok(details)
+  const details = await approvalPause(h, session.id)
+
   expect(pauseRef).toEqual({
-    type: 'tool-approval',
+    reason: 'tool-approval',
+    pauseId: details.pauseId,
     sessionId: session.id,
     turnId: details.turnId,
     stepNo: 1,
   })
-  expect(details).toMatchObject({ ...pauseRef, profileId: 'east' })
+  expect(details).toMatchObject({
+    ...pauseRef,
+    profileId: 'east',
+    createdAt: expect.any(String),
+    status: 'waiting',
+  })
   expect(details.calls.map(call => call.permission)).toEqual(['allow', 'ask', 'ask', 'deny'])
   expect(details.calls.filter(hasPendingApproval).map(call => call.toolCallId)).toEqual(['call-2', 'call-3'])
   expect(details.calls[0]?.approvalRequest).toBeNull()
@@ -111,37 +131,60 @@ it('释放会话后仍能逐项答复，部分答复不可恢复，答复齐全�
     decidedBy: 'alice',
     comment: '允许本次查询',
   }
-  await h.decideApproval(session.id, answer)
-  const partial = await h.getStepApprovalDetails(session.id)
-  expect(partial?.calls.filter(hasPendingApproval).map(call => call.toolCallId)).toEqual(['call-3'])
-  await expect(h.resumeTurn(pauseRef)).rejects.toThrow('还有未答复的审批请求')
-  await expect(h.decideApproval(session.id, {
+  await h.decideApproval(pauseRef, answer)
+  const partial = await approvalPause(h, session.id)
+
+  expect(partial).toMatchObject({
+    ...pauseRef,
+    status: 'waiting',
+    createdAt: details.createdAt,
+  })
+  const pending = partial.calls.filter(hasPendingApproval)
+  expect(pending.map(call => call.toolCallId)).toEqual(['call-3'])
+
+  await expect(h.resumeSession(pauseRef)).rejects.toThrow('还有未答复的审批请求')
+  await expect(h.decideApproval(pauseRef, {
     ...answer,
     decision: 'rejected',
     decidedBy: 'bob',
   })).rejects.toThrow()
-  await h.decideApproval(session.id, { id: second.id, decision: 'rejected', decidedBy: 'bob' })
 
-  const updated = await h.getStepApprovalDetails(session.id)
-  expect(updated?.calls.filter(hasPendingApproval)).toEqual([])
-  expect(updated?.calls[1]?.approvalRequest).toMatchObject({
+  await h.decideApproval(pauseRef, {
+    id: second.id,
+    decision: 'rejected',
+    decidedBy: 'bob',
+  })
+
+  const updated = await approvalPause(h, session.id)
+  expect(updated).toMatchObject({
+    ...pauseRef,
+    status: 'ready',
+    createdAt: details.createdAt,
+  })
+  expect(updated.calls.filter(hasPendingApproval)).toEqual([])
+  expect(updated.calls[1]?.approvalRequest).toMatchObject({
     ...answer,
     decidedAt: expect.any(String),
   })
-  expect(updated?.calls[2]?.approvalRequest).toMatchObject({ id: second.id, decision: 'rejected', decidedBy: 'bob' })
+  expect(updated.calls[2]?.approvalRequest).toMatchObject({
+    id: second.id,
+    decision: 'rejected',
+    decidedBy: 'bob',
+  })
   expect(await h.getTurns(session.id)).toEqual([])
   expect(model.doStreamCalls).toHaveLength(1)
   expect(execute).not.toHaveBeenCalled()
 })
 
 it('用答复前查询的详情恢复时，按已保存的决定执行，审批记录不进入步骤结果', async () => {
-  const { h, session, sessionCatalog, execute } = await setup()
-  const details = await h.getStepApprovalDetails(session.id)
-  assert.ok(details)
+  const { h, session, sessionCatalog, execute, db } = await setup()
+  const details = await approvalPause(h, session.id)
+
   for (const call of details.calls) {
     if (!call.approvalRequest)
       continue
-    await h.decideApproval(session.id, {
+
+    await h.decideApproval(details, {
       id: call.approvalRequest.id,
       decision: call.toolCallId === 'call-2'
         ? 'approved'
@@ -154,7 +197,8 @@ it('用答复前查询的详情恢复时，按已保存的决定执行，审批�
   assertCanOpen(details)
   const context = await store.loadResumeContext(details)
   expect(context).not.toHaveProperty('pause')
-  expect(context.pausedStep).not.toHaveProperty('recordedToolCalls')
+  assert.ok(context.resumeStep.type === 'tools')
+  expect(context.resumeStep.step).not.toHaveProperty('recordedToolCalls')
   expect(context.recordedToolCalls.map(call => call.approvalRequest?.decision))
     .toEqual([
       undefined,
@@ -164,50 +208,211 @@ it('用答复前查询的详情恢复时，按已保存的决定执行，审批�
     ])
 
   expect(details.calls.filter(hasPendingApproval)).toHaveLength(2)
-  const turn = await h.resumeTurn(details)
+  const turn = await h.resumeSession(details)
   expect(turn.status).toBe('finished')
   expect(execute.mock.calls.map(([input]) => input.orderId).toSorted()).toEqual(['1', '2'])
   const step = turn.steps[0]
   assert.ok(step)
-  expect(step.localToolResults.map(result => result.toolCallId)).toEqual(['call-1', 'call-2', 'call-3', 'call-4'])
+  expect(step.localToolResults.map(result => result.toolCallId)).toEqual([
+    'call-1',
+    'call-2',
+    'call-3',
+    'call-4',
+  ])
   expect(step).not.toHaveProperty('recordedToolCalls')
-  expect(await h.getStepApprovalDetails(session.id)).toBeNull()
+  expect(await getPause(h, session.id)).toBeNull()
+
+  const closed = db.prepare('SELECT status, closed_at FROM turn_pauses WHERE id = ?')
+    .get(details.pauseId)
+  expect(closed).toEqual({
+    status: 'resumed',
+    closed_at: expect.any(String),
+  })
+
+  await expect(h.cancelTurn(details)).rejects.toBeInstanceOf(TurnConflictError)
 })
 
-it('审批只属于原会话和原步骤，等待期间该会话不能切换模型，其他会话可继续', async () => {
-  const { h, session, model, pauseRef } = await setup()
-  const other = await h.createSession({ profileId: 'east' })
-  const details = await h.getStepApprovalDetails(session.id)
-  const approvalRequest = details?.calls[1]?.approvalRequest
-  assert.ok(approvalRequest)
-  await expect(session.selectModel(model)).rejects.toThrow()
-  await expect(h.decideApproval(other.id, {
-    id: approvalRequest.id,
+it('最后一项答复与暂停就绪一并提交，失败时仍可重新答复', async () => {
+  const { h, session, db, execute } = await setup()
+  const pause = await approvalPause(h, session.id)
+  const first = pause.calls[1]?.approvalRequest
+  const last = pause.calls[2]?.approvalRequest
+  assert.ok(first && last)
+
+  await h.decideApproval(pause, {
+    id: first.id,
     decision: 'approved',
     decidedBy: 'alice',
-  })).rejects.toThrow()
-  await expect(h.cancelTurn({ ...pauseRef, sessionId: other.id })).rejects.toThrow()
-  await expect(h.cancelTurn({ ...pauseRef, stepNo: pauseRef.stepNo + 1 })).rejects.toThrow()
-  await expect(h.cancelTurn({ ...pauseRef, turnId: pauseRef.turnId + 1 })).rejects.toThrow()
+  })
+  const waiting = await approvalPause(h, session.id)
+  const reply = {
+    id: last.id,
+    decision: 'rejected' as const,
+    decidedBy: 'bob',
+  }
+
+  db.exec(`
+    CREATE TRIGGER fail_ready BEFORE UPDATE OF status ON turn_pauses
+    WHEN NEW.status = 'ready'
+    BEGIN SELECT RAISE(ABORT, 'ready failed'); END;
+  `)
+
+  await expect(h.decideApproval(pause, reply)).rejects.toThrow('ready failed')
+  expect(db.isTransaction).toBe(false)
+  expect(await getPause(h, session.id)).toEqual(waiting)
+  expect(execute).not.toHaveBeenCalled()
+
+  db.exec('DROP TRIGGER fail_ready')
+  await h.decideApproval(pause, reply)
+
+  expect(await getPause(h, session.id)).toMatchObject({
+    status: 'ready',
+    pauseId: pause.pauseId,
+  })
+})
+
+it('同一步同一原因再次暂停时，旧引用和旧审批答复不能用于新暂停', async () => {
+  const { db, h, session, sessionCatalog, execute } = await setup()
+  const first = await approvalPause(h, session.id)
+
+  for (const call of first.calls.filter(hasPendingApproval)) {
+    assert.ok(call.approvalRequest)
+    await h.decideApproval(first, {
+      id: call.approvalRequest.id,
+      decision: 'approved',
+      decidedBy: 'alice',
+    })
+  }
+
+  // 模拟执行方接手后在同一批调用启动前再次要求审批。
+  const nextId = randomUUID()
+  const insert = db.prepare(`
+    INSERT INTO turn_pauses(id, turn_id, step_id, reason, status)
+    SELECT ?, turn_id, step_id, reason, 'waiting' FROM turn_pauses WHERE id = ?
+  `)
+
+  expect(() => insert.run(nextId, first.pauseId)).toThrow('UNIQUE')
+
+  const { store } = await sessionCatalog.open(session.id)
+  const context = await store.loadResumeContext(first)
+  await context.claimPausedStep([], vi.fn())
+  insert.run(nextId, first.pauseId)
+  const request = db.prepare(`
+    INSERT INTO tool_approvals(id, pause_id, step_id, call_id)
+    SELECT ?, ?, step_id, call_id FROM tool_approvals WHERE id = ?
+  `)
+
+  for (const call of first.calls.filter(hasPendingApproval)) {
+    assert.ok(call.approvalRequest)
+    request.run(randomUUID(), nextId, call.approvalRequest.id)
+  }
+
+  const next = await approvalPause(h, session.id)
+  expect(next).toMatchObject({
+    pauseId: nextId,
+    status: 'waiting',
+    turnId: first.turnId,
+    stepNo: first.stepNo,
+    reason: first.reason,
+  })
+  expect(next.calls.filter(hasPendingApproval)).toHaveLength(2)
+
+  const oldRequest = first.calls[1]?.approvalRequest
+  const newRequest = next.calls[1]?.approvalRequest
+  assert.ok(oldRequest && newRequest)
+
+  await expect(h.decideApproval(first, {
+    id: newRequest.id,
+    decision: 'approved',
+    decidedBy: 'bob',
+  })).rejects.toBeInstanceOf(TurnConflictError)
+  await expect(h.decideApproval(next, {
+    id: oldRequest.id,
+    decision: 'approved',
+    decidedBy: 'bob',
+  })).rejects.toBeInstanceOf(TurnConflictError)
+  await expect(h.cancelTurn(first)).rejects.toBeInstanceOf(TurnConflictError)
+  await expect(h.resumeSession(first)).rejects.toBeInstanceOf(TurnConflictError)
+  await expect(context.claimPausedStep([], vi.fn())).rejects.toBeInstanceOf(TurnConflictError)
+  expect(await getPause(h, session.id)).toEqual(next)
+  expect(execute).not.toHaveBeenCalled()
+
+  for (const call of next.calls.filter(hasPendingApproval)) {
+    assert.ok(call.approvalRequest)
+    await h.decideApproval(next, {
+      id: call.approvalRequest.id,
+      decision: 'rejected',
+      decidedBy: 'bob',
+    })
+  }
+
+  expect(await h.resumeSession(next)).toMatchObject({ status: 'finished', reason: 'stop' })
+  expect(execute.mock.calls.map(([input]) => input.orderId)).toEqual(['1'])
+})
+
+it('审批只属于原会话和原暂停，等待期间该会话不能切换模型，其他会话可继续', async () => {
+  const { h, session, model, pauseRef } = await setup()
+  const other = await h.createSession({ profileId: 'east' })
+  const details = await approvalPause(h, session.id)
+  const approvalRequest = details.calls[1]?.approvalRequest
+  assert.ok(approvalRequest)
+  await expect(session.selectModel(model)).rejects.toThrow()
+
+  for (const ref of [
+    { ...pauseRef, sessionId: other.id },
+    {
+      ...pauseRef,
+      pauseId: randomUUID(),
+    },
+  ]) {
+    await expect(h.decideApproval(ref, {
+      id: approvalRequest.id,
+      decision: 'approved',
+      decidedBy: 'alice',
+    })).rejects.toBeInstanceOf(TurnConflictError)
+    await expect(h.cancelTurn(ref)).rejects.toBeInstanceOf(TurnConflictError)
+    await expect(h.resumeSession(ref)).rejects.toBeInstanceOf(TurnConflictError)
+  }
+
   expect(await other.runTurn('独立问题')).toMatchObject({ status: 'finished', reason: 'stop' })
-  expect(await h.getStepApprovalDetails(other.id)).toBeNull()
-  expect(await h.getStepApprovalDetails(session.id)).toEqual(details)
+  expect(await getPause(h, other.id)).toBeNull()
+  expect(await getPause(h, session.id)).toEqual(details)
 })
 
 it('取消等待中的轮次后，补充保留未用计数，所有调用跳过，迟到的答复和恢复均失效', async () => {
-  const { h, session, model, execute, handle, delivery, turn, pauseRef } = await setup()
+  const {
+    h,
+    session,
+    model,
+    execute,
+    handle,
+    delivery,
+    turn,
+    pauseRef,
+    db,
+  } = await setup()
   expect(await delivery).toEqual({ status: 'unused' })
   expect(turn.unusedSupplementCount).toBe(1)
   expect(await handle.steer('迟到的补充')).toEqual({ status: 'not-active' })
-  const details = await h.getStepApprovalDetails(session.id)
-  const approvalRequest = details?.calls[1]?.approvalRequest
+
+  const details = await approvalPause(h, session.id)
+  const approvalRequest = details.calls[1]?.approvalRequest
   assert.ok(approvalRequest)
 
   await h.cancelTurn(pauseRef)
-  expect(await h.getStepApprovalDetails(session.id)).toBeNull()
+
+  expect(await getPause(h, session.id)).toBeNull()
+
+  const closed = db.prepare('SELECT status, closed_at FROM turn_pauses WHERE id = ?')
+    .get(pauseRef.pauseId)
+  expect(closed).toEqual({
+    status: 'cancelled',
+    closed_at: expect.any(String),
+  })
+
   await expect(h.cancelTurn(pauseRef)).rejects.toThrow()
-  await expect(h.resumeTurn(pauseRef)).rejects.toThrow()
-  await expect(h.decideApproval(session.id, {
+  await expect(h.resumeSession(pauseRef)).rejects.toThrow()
+  await expect(h.decideApproval(pauseRef, {
     id: approvalRequest.id,
     decision: 'approved',
     decidedBy: 'alice',
@@ -228,7 +433,8 @@ it('取消等待中的轮次后，补充保留未用计数，所有调用跳过�
 
 it('取消写入中断时恢复原暂停状态，待审批调用仍能处理', async () => {
   const { db, h, session, pauseRef } = await setup()
-  const before = await h.getStepApprovalDetails(session.id)
+  const before = await getPause(h, session.id)
+
   db.exec(`
     CREATE TRIGGER fail_cancel BEFORE UPDATE OF reason ON turns
     WHEN NEW.reason = 'aborted'
@@ -236,7 +442,7 @@ it('取消写入中断时恢复原暂停状态，待审批调用仍能处理', a
   `)
   await expect(h.cancelTurn(pauseRef)).rejects.toThrow('cancel failed')
   expect(db.isTransaction).toBe(false)
-  expect(await h.getStepApprovalDetails(session.id)).toEqual(before)
+  expect(await getPause(h, session.id)).toEqual(before)
   expect(db.prepare('SELECT status FROM tool_calls ORDER BY position').all().map(row => row.status))
     .toEqual([
       'planned',
@@ -246,24 +452,39 @@ it('取消写入中断时恢复原暂停状态，待审批调用仍能处理', a
     ])
   db.exec('DROP TRIGGER fail_cancel')
   await h.cancelTurn(pauseRef)
-  expect(await h.getStepApprovalDetails(session.id)).toBeNull()
+
+  expect(await getPause(h, session.id)).toBeNull()
 })
 
 it('审批绑定原始参数和调用，答复后不可更换审批对象或改写决定', async () => {
   const { db, h, session } = await setup()
-  const details = await h.getStepApprovalDetails(session.id)
-  const approvalRequest = details?.calls[1]?.approvalRequest
+  const details = await approvalPause(h, session.id)
+  const approvalRequest = details.calls[1]?.approvalRequest
   assert.ok(approvalRequest)
-  const reply = { id: approvalRequest.id, decision: 'approved' as const, decidedBy: 'alice' }
-  await expect(h.decideApproval(session.id, { ...reply, decidedBy: '  ' })).rejects.toThrow()
-  expect(() => db.prepare('UPDATE tool_approvals SET call_id = ? WHERE id = ?').run('call-1', approvalRequest.id))
-    .toThrow('不可更改')
-  await h.decideApproval(session.id, reply)
-  expect(() => db.prepare('UPDATE tool_calls SET input_json = ? WHERE call_id = ?').run('{"orderId":"9"}', 'call-2'))
-    .toThrow('不可更改')
-  expect(() => db.prepare('UPDATE tool_approvals SET decision = ? WHERE id = ?').run('rejected', approvalRequest.id))
-    .toThrow('不可更改')
-  expect((await h.getStepApprovalDetails(session.id))?.calls[1]).toMatchObject({
+  const reply = {
+    id: approvalRequest.id,
+    decision: 'approved' as const,
+    decidedBy: 'alice',
+  }
+
+  await expect(h.decideApproval(details, {
+    ...reply,
+    decidedBy: '  ',
+  })).rejects.toThrow()
+
+  const changeCall = db.prepare('UPDATE tool_approvals SET call_id = ? WHERE id = ?')
+  const changePause = db.prepare('UPDATE tool_approvals SET pause_id = ? WHERE id = ?')
+  expect(() => changeCall.run('call-1', approvalRequest.id)).toThrow('不可更改')
+  expect(() => changePause.run(randomUUID(), approvalRequest.id)).toThrow('不可更改')
+
+  await h.decideApproval(details, reply)
+
+  const changeInput = db.prepare('UPDATE tool_calls SET input_json = ? WHERE call_id = ?')
+  const changeDecision = db.prepare('UPDATE tool_approvals SET decision = ? WHERE id = ?')
+  expect(() => changeInput.run('{"orderId":"9"}', 'call-2')).toThrow('不可更改')
+  expect(() => changeDecision.run('rejected', approvalRequest.id)).toThrow('不可更改')
+
+  expect((await approvalPause(h, session.id)).calls[1]).toMatchObject({
     input: { orderId: '2' },
     approvalRequest: reply,
   })
