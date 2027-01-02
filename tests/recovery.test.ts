@@ -614,7 +614,7 @@ it.each([
     WHERE step_id = ? AND json_extract(message_json, '$.role') = 'tool'
   `],
   ['本地结果格式损坏', `
-    UPDATE tool_calls SET model_output_json = '{}' WHERE step_id = ?
+    UPDATE tool_calls SET model_visible_output_json = '{}' WHERE step_id = ?
   `],
   ['本地调用和模型消息不符', `
     UPDATE messages SET message_json = json_set(message_json, '$.content[0].input', json('{"n":2}'))
@@ -869,6 +869,16 @@ it('重启沿用读取快照，历史读取不能授权编辑，模型显式重�
     value: { text: '1: const retries = 4' },
   })
   expect(model.doStreamCalls).toHaveLength(5)
+})
+
+it('旧工具调用表缺少模型可见结果字段时拒绝打开，已有数据保持原样', () => {
+  using db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE tool_calls (call_id TEXT);
+    INSERT INTO tool_calls VALUES ('old');
+  `)
+  expect(() => open(db, scriptedModel(() => []))).toThrow('旧版')
+  expect(db.prepare('SELECT * FROM tool_calls').get()).toEqual({ call_id: 'old' })
 })
 
 it('旧版数据库明确拒绝打开且不改变已有数据', () => {

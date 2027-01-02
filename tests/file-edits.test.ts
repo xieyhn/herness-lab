@@ -112,7 +112,14 @@ it('同一文件和目标版本下，创建和编辑不能互用执行或核对�
     read_file: 'allow',
     create_file: 'allow',
     edit_file: 'allow',
-  }, ctx)
+  }, {
+    ...ctx,
+    toolOutputs: {
+      canRead: async () => false,
+      read: async () => undefined,
+    },
+    maxToolOutputChars: 8000,
+  })
   const reader = getTool('read_file')
   const creator = getTool('create_file')
   const editor = getTool('edit_file')

@@ -25,6 +25,7 @@ interface HarnessOptions<Inputs, Resource> {
   resolveProfile: (profileId: string, signal: AbortSignal) => Promise<Profile<NoInfer<Inputs>, Resource>>
   maxSteps?: number
   maxConcurrentTools?: number
+  maxToolOutputChars?: number
 }
 
 export function createHarness<Inputs extends Record<string, unknown>, Resource>({
@@ -34,12 +35,16 @@ export function createHarness<Inputs extends Record<string, unknown>, Resource>(
   resolveProfile,
   maxSteps = 3,
   maxConcurrentTools = 4,
+  maxToolOutputChars = 8000,
 }: HarnessOptions<Inputs, Resource>): ReturnType<typeof createRuntime> {
   if (!Number.isSafeInteger(maxConcurrentTools) || maxConcurrentTools < 1)
     throw new RangeError('maxConcurrentTools 必须是正整数')
+  // 预算还需容纳结果 ID、格式、字符数和模型可用的错误提示。
+  if (!Number.isSafeInteger(maxToolOutputChars) || maxToolOutputChars < 256)
+    throw new RangeError('maxToolOutputChars 必须是至少 256 的安全整数')
 
   const modelCatalog = createModelCatalog(models)
-  const { validateTools, selectTools } = createToolCatalog(tools)
+  const { resolveHostPolicies, selectTools } = createToolCatalog(tools)
   const getHarnessToolState = createToolStateStore()
 
   async function loadProfile(profileId: string, signal: AbortSignal, selected?: Model) {
@@ -62,13 +67,14 @@ export function createHarness<Inputs extends Record<string, unknown>, Resource>(
       return selectTools(profile.tools, {
         ...context,
         resource: profile.resource,
+        maxToolOutputChars,
         getHarnessToolState,
       }, snapshot.toolPolicies).getTool
     },
 
     async resolveModel(profileId, signal, model): Promise<ModelRef> {
       const { profile, ref } = await loadProfile(profileId, signal, model)
-      validateTools(profile.tools)
+      resolveHostPolicies(profile.tools)
       return ref
     },
 
@@ -88,6 +94,7 @@ export function createHarness<Inputs extends Record<string, unknown>, Resource>(
       const { modelTools, getTool, toolPolicies } = selectTools(profile.tools, {
         ...context,
         getHarnessToolState,
+        maxToolOutputChars,
         resource: profile.resource,
       }, original?.toolPolicies)
 

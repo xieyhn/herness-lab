@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { localToolResultsSchema, TurnConflictError } from '../agent/store.ts'
 import { needsReconciliation } from '../agent/tool-plan.ts'
 import { hasAllToolResults, readResumeHistory } from './sqlite-history.ts'
+import { saveFullToolOutput } from './sqlite-outputs.ts'
 import { closePause, recheckPause, requireActivePause } from './sqlite-pauses.ts'
 import { createSqliteTurnRecorder } from './sqlite-recorder.ts'
 import { beginModelAttempt } from './sqlite-steps.ts'
@@ -108,12 +109,13 @@ function createResumedRecorder(
         assertClaim()
         const saved = db.prepare(`
           UPDATE tool_calls
-          SET status = ?, model_output_json = ?
+          SET status = ?, model_visible_output_json = ?
           WHERE step_id = ? AND call_id = ? AND status = 'started' AND has_side_effects = 1
         `).run(result.status, JSON.stringify(result.output), stepId, toolCallId)
         if (saved.changes !== 1)
           throw new TurnConflictError('待核对的工具调用不存在或已处理')
 
+        saveFullToolOutput(db, stepId, toolCallId, result.fullOutput)
         if (!end)
           return null
 

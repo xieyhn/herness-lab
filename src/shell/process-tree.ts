@@ -7,15 +7,23 @@ import { promisify } from 'node:util'
 const runProgram = promisify(execFile)
 export const cleanupTimeoutMs = 2_000
 
+type GroupSignalResult = 'sent' | 'exited' | 'unconfirmed'
+
 // 进程组长退出后，同组子进程仍可能在执行或持有输出管道。
-function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
+function signalGroup(pid: number, signal: NodeJS.Signals | 0): GroupSignalResult {
   try {
     process.kill(-pid, signal)
-    return true
+    return 'sent'
   }
   catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ESRCH')
-      return false
+    if (error instanceof Error && 'code' in error) {
+      if (error.code === 'ESRCH')
+        return 'exited'
+
+      // macOS 在进程组退出期间可能短暂拒绝探测。发送终止信号时的权限错误仍需上报。
+      if (signal === 0 && error.code === 'EPERM')
+        return 'unconfirmed'
+    }
 
     throw error
   }
@@ -23,7 +31,7 @@ function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
 
 async function waitForGroupExit(pid: number, timeoutMs: number): Promise<boolean> {
   const deadline = performance.now() + timeoutMs
-  while (signalGroup(pid, 0)) {
+  while (signalGroup(pid, 0) !== 'exited') {
     const remaining = deadline - performance.now()
     if (remaining <= 0)
       return false
@@ -57,10 +65,10 @@ export async function stopProcessTree(child: ChildProcess, graceMs: number): Pro
       return true
     }
 
-    if (!signalGroup(pid, 'SIGTERM') || await waitForGroupExit(pid, graceMs))
+    if (signalGroup(pid, 'SIGTERM') === 'exited' || await waitForGroupExit(pid, graceMs))
       return true
 
-    return !signalGroup(pid, 'SIGKILL') || await waitForGroupExit(pid, cleanupTimeoutMs)
+    return signalGroup(pid, 'SIGKILL') === 'exited' || await waitForGroupExit(pid, cleanupTimeoutMs)
   }
   catch {
     // 无法确认整棵进程树时，仍尽量停止直接子进程，由调用方报告未确认。

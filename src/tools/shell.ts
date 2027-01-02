@@ -20,7 +20,7 @@ export const shell = defineTool({
       : '使用 /bin/sh 语法。',
     '操作文件时优先使用可用的专用工具。用 find_files 查找路径，search_text 搜索内容，read_file 读取文件。',
     '新建文件用 create_file，修改已有文件先用 read_file 读取，再用 edit_file 编辑。不要通过命令绕过工具权限。',
-    '返回退出状态和有限的标准输出、错误输出。超时或中止前的更改可能已生效。',
+    '返回退出状态、标准输出和错误输出。超时或中止前的更改可能已生效。',
   ].join(''),
   inputSchema,
   hasSideEffects: true,
@@ -63,14 +63,7 @@ export const shell = defineTool({
       case 'output-failed':
         return { type: 'error-text', value: '无法完整读取进程输出，操作可能已生效。' }
       default:
-        return {
-          type: 'json',
-          value: {
-            ...result,
-            stdout: { ...result.stdout },
-            stderr: { ...result.stderr },
-          },
-        }
+        return { type: 'json', value: result }
     }
   },
 })

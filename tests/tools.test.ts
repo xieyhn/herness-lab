@@ -155,6 +155,27 @@ it('工具复用同一个返回对象时，历史、实时结果和模型输入�
   expect(model.doStreamCalls[1]?.prompt.at(-1)).toMatchObject({ role: 'tool', content: results })
 })
 
+it('只在 Profile 中出现的内置查询规则不影响工具装配', async () => {
+  const { profile, session, model, execute } = await setup()
+  Object.assign(profile.tools, { read_tool_output: 'ask', search_tool_output: 'deny' })
+
+  const turn = await session.runTurn('执行工具')
+  expect(turn).toMatchObject({ status: 'finished', reason: 'stop' })
+  expect(execute).toHaveBeenCalledOnce()
+  expect(model.doStreamCalls[0]?.tools?.map(tool => tool.name)).toEqual([
+    'allowed',
+    'read_tool_output',
+    'search_tool_output',
+  ])
+})
+
+it('profile 引用未注册的业务工具时仍然拒绝启动轮次', async () => {
+  const { profile, session, model } = await setup()
+  Object.assign(profile.tools, { unknown_tool: 'allow' })
+  await expect(session.runTurn('执行工具')).rejects.toThrow('未注册的工具')
+  expect(model.doStreamCalls).toHaveLength(0)
+})
+
 it('执行工具时更新 Profile，本轮保持原配置，下一轮生效', async () => {
   const { session, profile, model, execute, resolveProfile, harness } = await setup()
 
@@ -170,11 +191,11 @@ it('执行工具时更新 Profile，本轮保持原配置，下一轮生效', as
   expect(await second.steer('尚未出队')).toEqual({ status: 'not-active' })
   expect(await first).toMatchObject({
     instructions: 'v1',
-    toolNames: ['allowed'],
+    toolNames: ['allowed', 'read_tool_output', 'search_tool_output'],
   })
   expect(await second.result).toMatchObject({
     instructions: 'v2',
-    toolNames: ['hidden'],
+    toolNames: ['hidden', 'read_tool_output', 'search_tool_output'],
   })
 
   expect(resolveProfile).toHaveBeenCalledTimes(3)
@@ -201,8 +222,8 @@ it('执行工具时更新 Profile，本轮保持原配置，下一轮生效', as
   expect(history.map(t => t.instructions)).toEqual(['v1', 'v2'])
 
   expect(history.map(t => t.toolNames)).toEqual([
-    ['allowed'],
-    ['hidden'],
+    ['allowed', 'read_tool_output', 'search_tool_output'],
+    ['hidden', 'read_tool_output', 'search_tool_output'],
   ])
 })
 
@@ -233,6 +254,11 @@ it('名单外工具不可查找，SDK 的错误结果会送回模型', async () 
   const { session, tools, profile, execute, model, harness } = await setup({ name: 'hidden' })
 
   const { getTool } = createToolCatalog(tools).selectTools(profile.tools, {
+    toolOutputs: {
+      canRead: async () => false,
+      read: async () => undefined,
+    },
+    maxToolOutputChars: 8000,
     getHarnessToolState: createToolStateStore(),
     getSessionToolState: createToolStateStore(),
     sessionId: session.id,
@@ -323,26 +349,26 @@ it('同一步混合允许、审批、拒绝时，保存全部判定后暂停，�
   })
 
   expect(db.prepare(`
-    SELECT json_extract(input_json, '$.n') AS n, permission, status, model_output_json
+    SELECT json_extract(input_json, '$.n') AS n, permission, status, model_visible_output_json
     FROM tool_calls ORDER BY position
   `).all()).toEqual([
     {
       n: 2,
       permission: 'allow',
       status: 'planned',
-      model_output_json: null,
+      model_visible_output_json: null,
     },
     {
       n: 3,
       permission: 'ask',
       status: 'planned',
-      model_output_json: null,
+      model_visible_output_json: null,
     },
     {
       n: 4,
       permission: 'deny',
       status: 'skipped',
-      model_output_json: expect.any(String),
+      model_visible_output_json: expect.any(String),
     },
   ])
   expect(db.prepare(`
@@ -402,7 +428,11 @@ it('固定拒绝的工具对模型可见，内部原因只留在权限记录中'
 
   expect(turn).toMatchObject({ status: 'finished', reason: 'stop' })
   expect(execute).not.toHaveBeenCalled()
-  expect(model.doStreamCalls[0]?.tools?.map(tool => tool.name)).toEqual(['allowed'])
+  expect(model.doStreamCalls[0]?.tools?.map(tool => tool.name)).toEqual([
+    'allowed',
+    'read_tool_output',
+    'search_tool_output',
+  ])
   expect(db.prepare('SELECT permission_reason, status FROM tool_calls').get()).toEqual({
     permission_reason: 'internal-policy',
     status: 'skipped',
@@ -455,6 +485,11 @@ it('修改固定权限对象只影响下次选取的工具', async () => {
   profile.tools.allowed = rule
   const catalog = createToolCatalog(tools)
   const context = {
+    toolOutputs: {
+      canRead: async () => false,
+      read: async () => undefined,
+    },
+    maxToolOutputChars: 8000,
     getHarnessToolState: createToolStateStore(),
     getSessionToolState: createToolStateStore(),
     sessionId: session.id,

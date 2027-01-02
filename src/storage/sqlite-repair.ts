@@ -102,7 +102,7 @@ function stopRemainingWork(db: DatabaseSync, stepId: number): void {
 
   db.prepare(`
     UPDATE tool_calls
-    SET status = 'skipped', model_output_json = ?
+    SET status = 'skipped', model_visible_output_json = ?
     WHERE step_id = ?
       AND (status = 'planned' OR (status = 'started' AND has_side_effects = 0))
   `).run(JSON.stringify({ type: 'error-text', value: '用户已停止' }), stepId)

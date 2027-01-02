@@ -1,7 +1,6 @@
 import type { ToolCallReconciliationOutcome } from '../agent/reconciliation.ts'
 import type { ToolContext, ToolOutput, ToolPreparation } from '../agent/tool-catalog.ts'
 import type { FilePlan, ProjectWorkspace } from '../workspace/workspace.ts'
-import { Buffer } from 'node:buffer'
 import { posix } from 'node:path'
 import z from 'zod'
 import { defineTool } from '../agent/tool-catalog.ts'
@@ -9,27 +8,13 @@ import { FileChangeError, isFileUnavailable } from '../workspace/errors.ts'
 
 type Context = ToolContext<ProjectWorkspace>
 
-async function preview(rows: AsyncIterable<string>, signal: AbortSignal): Promise<ToolOutput> {
-  const buffer = Buffer.alloc(16 * 1024)
-  let bytes = 0
-  let count = 0
-  let clipped = false
+async function collectRows(rows: AsyncIterable<string>, signal: AbortSignal): Promise<ToolOutput> {
+  const lines: string[] = []
 
   try {
-    for await (const row of rows) {
-      const line = count
-        ? `\n${row}`
-        : row
-      const written = buffer.write(line, bytes)
-      bytes += written
-      if (written > (count ? 1 : 0))
-        count++
+    for await (const row of rows)
+      lines.push(row)
 
-      if (written < Buffer.byteLength(line)) {
-        clipped = true
-        break
-      }
-    }
     signal.throwIfAborted()
   }
   catch (error) {
@@ -42,9 +27,8 @@ async function preview(rows: AsyncIterable<string>, signal: AbortSignal): Promis
   return {
     type: 'json',
     value: {
-      text: buffer.toString('utf8', 0, bytes),
-      count,
-      clipped,
+      count: lines.length,
+      text: lines.join('\n'),
     },
   }
 }
@@ -179,7 +163,7 @@ export const fileTools = {
     inputSchema: z.strictObject({
       pattern: z.string().trim().min(1).max(96).regex(/^[\p{L}\p{N}_@ ./*?-]+$/u),
     }),
-    execute: ({ pattern }, context: Context) => preview(findFiles(pattern, context), context.signal),
+    execute: ({ pattern }, context: Context) => collectRows(findFiles(pattern, context), context.signal),
   }),
 
   search_text: defineTool({
@@ -189,7 +173,7 @@ export const fileTools = {
     inputSchema: z.strictObject({
       query: z.string().trim().min(1).max(100),
     }),
-    execute: ({ query }, context: Context) => preview(searchText(query, context), context.signal),
+    execute: ({ query }, context: Context) => collectRows(searchText(query, context), context.signal),
   }),
 
   read_file: defineTool({
@@ -202,7 +186,7 @@ export const fileTools = {
       limit: z.int().min(1).max(200).optional(),
     }),
     execute: ({ path, startLine = 1, limit = 60 }, context: Context) =>
-      preview(readFile(path, startLine, limit, context), context.signal),
+      collectRows(readFile(path, startLine, limit, context), context.signal),
   }),
 
   create_file: defineTool({

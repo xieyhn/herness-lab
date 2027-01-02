@@ -124,8 +124,8 @@ it('宿主允许直接执行，模型收到文件工具指引、非零退出码�
             status: 'exited',
             exitCode: 7,
             durationMs: expect.any(Number),
-            stdout: { text: 'test', clipped: false },
-            stderr: { text: 'diagnostic', clipped: false },
+            stdout: 'test',
+            stderr: 'diagnostic',
           },
         },
       },
@@ -203,7 +203,7 @@ it('同一步逐项审批，重启后只执行获准命令，按原顺序反馈�
         output: {
           type: 'json',
           value: {
-            stdout: { text: 'second' },
+            stdout: 'second',
           },
         },
       },
@@ -280,7 +280,7 @@ it('第二条命令执行后回执丢失，重启后复用首条结果，第二�
         output: {
           type: 'json',
           value: {
-            stdout: { text: 'one' },
+            stdout: 'one',
           },
         },
       },

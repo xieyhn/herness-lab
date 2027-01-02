@@ -163,6 +163,7 @@ export function createSession({ definition, store, runtimeSignal, setRunning }: 
       sessionId: id,
       profileId,
       signal,
+      toolOutputs: store.toolOutputs,
       getSessionToolState,
     }
   }

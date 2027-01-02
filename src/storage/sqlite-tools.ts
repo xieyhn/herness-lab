@@ -4,6 +4,7 @@ import type { ToolCallPlan } from '../agent/tool-plan.ts'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { deniedOutput } from '../agent/tool-plan.ts'
+import { saveFullToolOutput } from './sqlite-outputs.ts'
 import { writeTransaction } from './sqlite-transaction.ts'
 
 function encodeExact(value: unknown): string {
@@ -28,7 +29,7 @@ export function createSqliteToolWriter(db: DatabaseSync, resumedPauseId?: string
       permission,
       permission_reason,
       status,
-      model_output_json
+      model_visible_output_json
     )
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
@@ -56,7 +57,7 @@ export function createSqliteToolWriter(db: DatabaseSync, resumedPauseId?: string
   // 执行权跟随最近一次接手。审批只认本调用最后一次申请，两者可来自不同暂停。
   const start = db.prepare(`
     UPDATE tool_calls
-    SET status = 'started', model_output_json = NULL
+    SET status = 'started', model_visible_output_json = NULL
     WHERE step_id = :stepId AND call_id = :callId
       AND ${running}
       AND (
@@ -135,7 +136,7 @@ export function createSqliteToolWriter(db: DatabaseSync, resumedPauseId?: string
 
   const complete = db.prepare(`
     UPDATE tool_calls
-    SET status = :outcome, model_output_json = :output
+    SET status = :outcome, model_visible_output_json = :output
     WHERE step_id = :stepId
       AND call_id = :callId
       AND (
@@ -185,6 +186,7 @@ export function createSqliteToolWriter(db: DatabaseSync, resumedPauseId?: string
           ? JSON.stringify(skipOutput ?? deniedOutput())
           : null,
       )
+      saveFullToolOutput(db, stepId, call.toolCallId, item.fullOutput)
 
       if (decision.action === 'ask') {
         if (!pauseId)
@@ -229,6 +231,8 @@ export function createSqliteToolWriter(db: DatabaseSync, resumedPauseId?: string
       const saved = finishAttempt.run(end)
       if (event.outcome === 'returned' && saved.changes !== 1)
         throw new Error('工具结果没有对应的执行尝试')
+
+      saveFullToolOutput(db, stepId, event.toolCallId, event.fullOutput)
     }
 
     // 接手事务中也会记录被拒绝的调用。

@@ -1,8 +1,12 @@
 import type { ToolResultPart } from 'ai'
 import type z from 'zod'
+import type { BoundOutputQuery } from './output-queries.ts'
 import type { ToolCallReconciliationOutcome } from './reconciliation.ts'
 import type { TurnSnapshot } from './store.ts'
+import type { ToolOutputReader } from './tool-output.ts'
 import type { PolicyResult, ToolPolicies } from './tool-plan.ts'
+import { createOutputQueries } from './output-queries.ts'
+import { isOutputQuery, outputQueryNames } from './tool-output.ts'
 import { normalizeDecision } from './tool-plan.ts'
 
 export type ToolOutput = ToolResultPart['output']
@@ -26,21 +30,32 @@ export function createToolStateStore() {
   }
 }
 
-export interface ToolSessionContext {
+interface SessionContext {
   sessionId: string
   profileId: string
   signal: AbortSignal
   getSessionToolState: ReturnType<typeof createToolStateStore>
 }
 
-export interface ToolContext<Resource> extends ToolSessionContext {
+export interface ToolSessionContext extends SessionContext {
+  toolOutputs: ToolOutputReader
+}
+
+export interface ToolContext<Resource> extends SessionContext {
   resource: Resource
   getHarnessToolState: ReturnType<typeof createToolStateStore>
 }
 
+interface ToolBindings<Resource> extends ToolContext<Resource> {
+  toolOutputs: ToolOutputReader
+  maxToolOutputChars: number
+}
+
 interface ToolBinding {
+  kind: 'host'
   decide: (input: unknown) => Promise<PolicyResult>
   executionMode: ToolExecutionMode
+  maxToolOutputChars: number
 }
 
 interface BoundToolWithoutSideEffects extends ToolBinding {
@@ -58,7 +73,7 @@ interface BoundToolWithSideEffects extends ToolBinding {
   ) => Promise<ToolCallReconciliationOutcome>
 }
 
-type BoundTool = BoundToolWithoutSideEffects | BoundToolWithSideEffects
+type BoundTool = BoundToolWithoutSideEffects | BoundToolWithSideEffects | BoundOutputQuery
 
 type ToolDeclaration<Input> = Declaration<z.core.$ZodType<Input>>
 
@@ -133,8 +148,9 @@ export function createToolCatalog<Inputs extends Record<string, unknown>, Resour
     }
   } = Object.create(null)
 
+  // 内置查询由 Harness 独立装配，忽略宿主提供的同名定义和权限。
   for (const name in tools) {
-    if (!Object.hasOwn(tools, name))
+    if (!Object.hasOwn(tools, name) || isOutputQuery(name))
       continue
 
     const { description, inputSchema, executionMode = 'exclusive' } = tools[name]
@@ -148,22 +164,34 @@ export function createToolCatalog<Inputs extends Record<string, unknown>, Resour
 
   type Policies = ToolPolicies<Inputs, Resource>
 
-  function validateTools(policies: Policies) {
-    for (const name of Object.keys(policies)) {
-      if (!name.trim() || !Object.hasOwn(registered, name) || !policies[name])
+  function resolveHostPolicies(policies: Policies): Policies {
+    const rules: Policies = Object.create(null)
+    for (const name in policies) {
+      if (!Object.hasOwn(policies, name) || isOutputQuery(name))
+        continue
+
+      const rule = policies[name]
+      if (!name.trim() || !Object.hasOwn(registered, name) || !rule)
         throw new Error('Profile 引用了未注册的工具或缺少权限规则')
+
+      rules[name] = rule
     }
+    return rules
   }
 
-  function selectTools(policies: Policies, context: ToolContext<Resource>, original?: TurnSnapshot['toolPolicies']) {
-    validateTools(policies)
-
-    const rules = { ...policies }
+  function selectTools(
+    policies: Policies,
+    bindings: ToolBindings<Resource>,
+    original?: TurnSnapshot['toolPolicies'],
+  ) {
+    // 宿主工具和权限回调只接收业务上下文。
+    const { toolOutputs, maxToolOutputChars, ...context } = bindings
+    const rules = resolveHostPolicies(policies)
     const toolPolicies: TurnSnapshot['toolPolicies'] = Object.create(null)
-    const modelTools: { [K in keyof Inputs]: ToolDeclaration<Inputs[K]> } = Object.create(null)
+    const modelTools: Record<string, ToolDeclaration<unknown>> = Object.create(null)
 
     for (const name in rules) {
-      if (!Object.hasOwn(rules, name) || (original && !Object.hasOwn(original, name)))
+      if (original && !Object.hasOwn(original, name))
         continue
 
       const rule = rules[name]
@@ -178,7 +206,15 @@ export function createToolCatalog<Inputs extends Record<string, unknown>, Resour
       modelTools[name] = registered[name].declaration
     }
 
+    const queries = createOutputQueries(toolOutputs, maxToolOutputChars)
+    for (const name of outputQueryNames) {
+      toolPolicies[name] = 'allow'
+      modelTools[name] = queries[name].declaration
+    }
+
     const getTool: GetTool = (name) => {
+      if (isOutputQuery(name))
+        return queries[name]
       if (!Object.hasOwn(modelTools, name))
         return
 
@@ -188,7 +224,9 @@ export function createToolCatalog<Inputs extends Record<string, unknown>, Resour
         return
 
       const binding: ToolBinding = {
+        kind: 'host',
         executionMode: tool.executionMode,
+        maxToolOutputChars,
         async decide(input) {
           // 原轮次的固定限制在恢复后的新步骤中仍然生效。
           if (original?.[name] === 'deny')
@@ -231,5 +269,5 @@ export function createToolCatalog<Inputs extends Record<string, unknown>, Resour
     return { modelTools, getTool, toolPolicies }
   }
 
-  return { validateTools, selectTools }
+  return { resolveHostPolicies, selectTools }
 }

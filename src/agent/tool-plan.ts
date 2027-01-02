@@ -1,8 +1,10 @@
 import type { FinishReason, ToolCallPart, ToolResultPart } from 'ai'
 import type { AttemptReason, SkippedCall, StoredToolCall } from './store.ts'
 import type { GetTool, RecoveryData, ToolContext, ToolOutput } from './tool-catalog.ts'
+import type { FullToolOutput } from './tool-output.ts'
 
 import { TurnConflictError } from './store.ts'
+import { processToolOutput } from './tool-output.ts'
 
 type Decision
   = { action: 'allow' }
@@ -23,6 +25,7 @@ export interface ToolCallPlan {
   recoveryData?: RecoveryData
   preview?: string
   skipOutput?: ToolOutput
+  fullOutput?: FullToolOutput
 }
 
 export type ToolAction
@@ -70,14 +73,28 @@ async function prepareCall(
     decision,
     hasSideEffects: tool?.hasSideEffects ?? false,
   }
-  if (decision.action === 'deny' || !tool?.hasSideEffects || !tool.prepare)
+  if (decision.action === 'deny' || !tool)
+    return plan
+
+  if (tool.kind === 'output-query') {
+    const rejection = await tool.checkRequest(call.input)
+    if (rejection) {
+      plan.decision = { action: 'deny', reason: '结果查询请求无效' }
+      plan.skipOutput = rejection
+    }
+    return plan
+  }
+  if (!tool.hasSideEffects || !tool.prepare)
     return plan
 
   try {
     const prepared = structuredClone(await tool.prepare(call.input))
     if (prepared.status === 'rejected') {
+      const result = processToolOutput(prepared.output, tool.maxToolOutputChars)
       plan.decision = { action: 'deny', reason: '执行前置条件不满足' }
-      plan.skipOutput = prepared.output
+      plan.skipOutput = result.output
+      if (result.fullOutput)
+        plan.fullOutput = result.fullOutput
     }
     else {
       plan.recoveryData = prepared.recoveryData
@@ -212,15 +229,25 @@ export async function recheckToolCalls(
     const { toolCallId, toolName, input, recoveryData, status } = saved
 
     if (!hasPendingToolWork(saved)) {
-      if (!saved.modelOutput)
+      if (!saved.modelVisibleOutput)
         throw new TurnConflictError('已结束的调用缺少模型可见结果')
-      actions.push(reuse(saved, saved.modelOutput))
+      actions.push(reuse(saved, saved.modelVisibleOutput))
       continue
     }
     if (needsReconciliation(saved))
       throw new TurnConflictError('工具结果尚未确认，禁止重复执行')
 
-    const access = await recheckTool(saved, getTool(toolName))
+    const tool = getTool(toolName)
+    const access = await recheckTool(saved, tool)
+    // 恢复时重新检查结果来源、可见范围和当前输出预算。
+    if (tool?.kind === 'output-query' && access === 'allow') {
+      const rejection = await tool.checkRequest(input)
+      if (rejection) {
+        skipped.push({ toolCallId, output: rejection })
+        actions.push(reuse(saved, rejection))
+        continue
+      }
+    }
     if (access === 'ask') {
       approvalRequired.push(toolCallId)
       continue

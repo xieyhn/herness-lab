@@ -47,7 +47,7 @@ function restoreMessages(messages: Row[], calls: Row[]) {
     type: 'tool-result',
     toolCallId: call.call_id,
     toolName: call.tool_name,
-    output: decode(call.model_output_json),
+    output: decode(call.model_visible_output_json),
   }))
 
   return {
@@ -99,7 +99,7 @@ export function hasAllToolResults(db: DatabaseSync, stepId: number): boolean {
     WHERE step_id = ? ORDER BY position
   `).all(stepId)
   const rows = db.prepare(`
-    SELECT c.position, c.call_id, c.tool_name, c.input_json, c.status, c.model_output_json,
+    SELECT c.position, c.call_id, c.tool_name, c.input_json, c.status, c.model_visible_output_json,
       (
         SELECT status FROM tool_attempts
         WHERE step_id = c.step_id AND call_id = c.call_id
@@ -109,7 +109,7 @@ export function hasAllToolResults(db: DatabaseSync, stepId: number): boolean {
     ORDER BY c.position
   `).all(stepId)
 
-  const finished = rows.filter(row => row.model_output_json !== null)
+  const finished = rows.filter(row => row.model_visible_output_json !== null)
   const restored = storedStepSchema.parse(stepDetails(step, restoreMessages(messages, finished)))
   if (restored.model.status !== 'responded')
     throw new Error('工具步骤的模型响应状态异常')
@@ -171,7 +171,7 @@ function readRows(db: DatabaseSync, id: string, mode: 'context' | 'details' | { 
   `).all(...params)
 
   const calls = db.prepare(`
-    SELECT c.step_id, c.call_id, c.tool_name, c.model_output_json${detailed ? ', c.status' : ''}
+    SELECT c.step_id, c.call_id, c.tool_name, c.model_visible_output_json${detailed ? ', c.status' : ''}
     FROM tool_calls c
     JOIN steps s ON s.id = c.step_id
     JOIN session_turns t ON t.id = s.turn_id

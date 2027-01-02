@@ -10,6 +10,7 @@ import type {
 import { modelRefSchema } from '../agent/model-catalog.ts'
 import { TurnConflictError } from '../agent/store.ts'
 import { loadStartContext, readSessionState } from './sqlite-history.ts'
+import { createSqliteToolOutputReader } from './sqlite-outputs.ts'
 import { createSqliteTurnRecorder } from './sqlite-recorder.ts'
 import { repairInterruptedTurn } from './sqlite-repair.ts'
 import { loadResumeContext } from './sqlite-resume.ts'
@@ -63,6 +64,7 @@ export function openSqliteSession(
     profileId,
     recordActivity,
     setModel,
+    toolOutputs: createSqliteToolOutputReader(db, id, profileId, assertOwner),
     loadStartContext: (): Promise<StartTurnContext> =>
       loadStartContext(db, id, profileId),
     loadResumeContext: (ref): Promise<ResumeTurnContext> =>

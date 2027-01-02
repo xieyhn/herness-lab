@@ -6,6 +6,7 @@ import type { ModelCall } from './model-request.ts'
 import type { PauseRef, storedToolStatus, TurnPause } from './pauses.ts'
 import type { TurnEnd } from './step-completion.ts'
 import type { RecoveryData, ToolOutput } from './tool-catalog.ts'
+import type { FullToolOutput, ToolOutputReader } from './tool-output.ts'
 import type { ToolCallPlan } from './tool-plan.ts'
 import { assistantModelMessageSchema, toolModelMessageSchema, userModelMessageSchema } from 'ai'
 import z from 'zod'
@@ -39,6 +40,7 @@ export type ToolProgress
       toolCallId: string
       outcome: z.infer<typeof toolOutcomeSchema>
       output: ToolResultPart['output']
+      fullOutput?: FullToolOutput
     }
 
 export type Progress = StepStart | ModelEnd | ToolProgress
@@ -63,7 +65,7 @@ export interface StartTurnContext {
 export interface StoredToolCall extends RecordedToolCall {
   status: z.infer<typeof storedToolStatus>
   recoveryData?: RecoveryData
-  modelOutput?: ToolOutput
+  modelVisibleOutput?: ToolOutput
 }
 
 export type CancelOutcome
@@ -78,6 +80,7 @@ export interface SkippedCall {
 export interface ReconciliationResult {
   status: 'reconciled' | 'unresolved'
   output: ToolOutput
+  fullOutput?: FullToolOutput
 }
 
 export interface ResumedTurnRecorder extends TurnRecorder {
@@ -109,6 +112,7 @@ export const profileIdSchema = z.string().regex(/\S/u)
 export interface SessionStore {
   id: string
   profileId: string
+  toolOutputs: ToolOutputReader
   recordActivity: (at: string) => Promise<void>
   setModel: (model: ModelRef) => Promise<void>
   loadStartContext: () => Promise<StartTurnContext>

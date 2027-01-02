@@ -207,7 +207,7 @@ it('重开分支后沿用原模型、指令、步数和历史，补充及工具�
     userMessage: { role: 'user', content: '继续' },
     model: { provider: model.provider, modelId: model.modelId },
     instructions: '原指令',
-    toolNames: ['lookup'],
+    toolNames: ['lookup', 'read_tool_output', 'search_tool_output'],
     maxSteps: 3,
   }
   expect(turn).toMatchObject({
@@ -223,7 +223,7 @@ it('重开分支后沿用原模型、指令、步数和历史，补充及工具�
   expect(alternate.doStreamCalls).toHaveLength(0)
   expect(model.doStreamCalls).toHaveLength(4)
   const request = model.doStreamCalls[3]
-  expect(request?.tools?.map(t => t.name)).toEqual(['lookup'])
+  expect(request?.tools?.map(t => t.name)).toEqual(['lookup', 'read_tool_output', 'search_tool_output'])
   expect(request?.prompt.slice(0, -2)).toEqual(model.doStreamCalls[2]?.prompt)
   expect(request?.prompt.at(-1)).toMatchObject({
     role: 'tool',
@@ -396,7 +396,7 @@ it('恢复时只为新增审批要求再次暂停，原拒绝、撤权和移除�
     'returned',
   ])
   const request = model.doStreamCalls[1]
-  expect(request?.tools?.map(tool => tool.name)).toEqual(['lookup'])
+  expect(request?.tools?.map(tool => tool.name)).toEqual(['lookup', 'read_tool_output', 'search_tool_output'])
   expect(request?.prompt.at(-1)).toMatchObject({
     role: 'tool',
     content: calls.map((_, i) => ({ toolCallId: `call-${i + 1}` })),

@@ -1,10 +1,9 @@
 import type { ChildProcessByStdio } from 'node:child_process'
 import type { Readable } from 'node:stream'
 import type { ShellCommand } from './config.ts'
-import type { ShellOutput } from './output.ts'
 import { spawn } from 'node:child_process'
 import { addAbortListener, once } from 'node:events'
-import { createOutputCollector } from './output.ts'
+import { text } from 'node:stream/consumers'
 import { cleanupTimeoutMs, stopProcessTree } from './process-tree.ts'
 
 interface ShellRequest extends ShellCommand {
@@ -22,8 +21,8 @@ type ShellResult
     | { status: 'cleanup-unconfirmed' }
     | { status: 'output-failed' }
     | (ShellExit & {
-      stdout: ShellOutput
-      stderr: ShellOutput
+      stdout: string
+      stderr: string
       durationMs: number
     })
 
@@ -60,23 +59,17 @@ async function waitForClose(closed: Promise<void>): Promise<boolean> {
 }
 
 export async function executeShell(request: ShellRequest): Promise<ShellResult> {
-  const { maxOutputBytes, signal, timeoutMs, terminationGraceMs } = request
-  const stdout = createOutputCollector(maxOutputBytes)
-  const stderr = createOutputCollector(maxOutputBytes)
-  const started = performance.now()
-
-  function result(exit: ShellExit): ShellResult {
+  const { signal, timeoutMs, terminationGraceMs } = request
+  if (signal.aborted) {
     return {
-      ...exit,
-      stdout: stdout.result(),
-      stderr: stderr.result(),
-      durationMs: Math.round(performance.now() - started),
+      status: 'cancelled',
+      stdout: '',
+      stderr: '',
+      durationMs: 0,
     }
   }
 
-  if (signal.aborted)
-    return result({ status: 'cancelled' })
-
+  const started = performance.now()
   let child: ShellProcess
   try {
     child = launch(request)
@@ -97,10 +90,11 @@ export async function executeShell(request: ShellRequest): Promise<ShellResult> 
     end.resolve({ status: 'output-failed' })
   }
 
-  child.stdout.on('data', stdout.append)
-  child.stderr.on('data', stderr.append)
-  child.stdout.on('error', failOutput)
-  child.stderr.on('error', failOutput)
+  // 两路管道同时消费，保留输出开头的 BOM 和跨次写入的 UTF-8 字符。
+  const pendingOutput = Promise.all([
+    text(child.stdout.setEncoding('utf8')),
+    text(child.stderr.setEncoding('utf8')),
+  ]).catch(failOutput)
   child.on('error', failOutput)
   child.once('exit', (code, signal) => {
     if (code !== null)
@@ -124,8 +118,16 @@ export async function executeShell(request: ShellRequest): Promise<ShellResult> 
   }
   if (!stopped)
     return { status: 'cleanup-unconfirmed' }
-  if (outputFailed || exit.status === 'output-failed')
+
+  const output = await pendingOutput
+  if (!output || outputFailed || exit.status === 'output-failed')
     return { status: 'output-failed' }
 
-  return result(exit)
+  const [stdout, stderr] = output
+  return {
+    ...exit,
+    durationMs: Math.round(performance.now() - started),
+    stdout,
+    stderr,
+  }
 }

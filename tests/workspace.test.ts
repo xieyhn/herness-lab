@@ -1,4 +1,3 @@
-import { Buffer } from 'node:buffer'
 import { linkSync, mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,19 +31,19 @@ it('按相对路径匹配 glob，按字面量查找，行号从 1 开始', async
 
   expect(await fileTools.find_files.execute({ pattern: '**/*.ts' }, ctx)).toEqual({
     type: 'json',
-    value: { text: 'src/a.ts', count: 1, clipped: false },
+    value: { text: 'src/a.ts', count: 1 },
   })
   expect(await fileTools.search_text.execute({ query: 'a.b' }, ctx)).toEqual({
     type: 'json',
-    value: { text: 'src/a.ts:2: a.b', count: 1, clipped: false },
+    value: { text: 'src/a.ts:2: a.b', count: 1 },
   })
   expect(await fileTools.search_text.execute({ query: 'A.B' }, ctx)).toEqual({
     type: 'json',
-    value: { text: '', count: 0, clipped: false },
+    value: { text: '', count: 0 },
   })
   expect(await fileTools.read_file.execute({ path: 'src/a.ts', startLine: 2, limit: 1 }, ctx)).toEqual({
     type: 'json',
-    value: { text: '2: a.b', count: 1, clipped: false },
+    value: { text: '2: a.b', count: 1 },
   })
 })
 
@@ -91,27 +90,54 @@ it('查找、搜索与直接读取共享工作区访问规则', async () => {
   })
 })
 
-it('按请求的行数返回预览，限制回传文本并响应取消', async () => {
-  using root = mkdtempDisposableSync(join(tmpdir(), 'limit-'))
-  writeFileSync(join(root.path, 'a.ts'), `first\n${'长'.repeat(7000)}`)
-  const ctx = await context(root.path)
+it('查找文件保留所有匹配路径，数量和返回的路径列表一致', async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'paths-'))
+  const paths = Array.from({ length: 120 }, (_, index) => `${'文件'.repeat(25)}-${index}.ts`)
+  for (const path of paths)
+    writeFileSync(join(root.path, path), '')
 
-  expect(await fileTools.read_file.execute({ path: 'a.ts', limit: 1 }, ctx)).toMatchObject({
-    value: { text: '1: first', clipped: false },
-  })
-  const output = await fileTools.read_file.execute({ path: 'a.ts' }, ctx)
+  const ctx = await context(root.path)
+  const output = await fileTools.find_files.execute({ pattern: '*.ts' }, ctx)
   assert.ok(output.type === 'json')
-  const { text } = z.object({
+  const { count, text } = z.object({
+    count: z.number(),
     text: z.string(),
-    clipped: z.literal(true),
   }).parse(output.value)
 
-  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16 * 1024)
-  expect(text).not.toContain('�')
+  expect(count).toBe(paths.length)
+  expect(text.split('\n').sort()).toEqual(paths.sort())
+})
+
+it('读取和搜索完整保留请求范围内的长行，仍遵守行数限制', async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'limit-'))
+  const longLine = '长'.repeat(7000)
+  writeFileSync(join(root.path, 'a.ts'), `first\n${longLine}\n${'长\n'.repeat(50)}`)
+  const ctx = await context(root.path)
+
+  expect(await fileTools.read_file.execute({ path: 'a.ts', startLine: 2, limit: 2 }, ctx)).toEqual({
+    type: 'json',
+    value: { text: `2: ${longLine}\n3: 长`, count: 2 },
+  })
   expect(fileTools.read_file.inputSchema.safeParse({ path: 'a.ts', limit: 201 }).success).toBe(false)
 
+  const matches = [
+    `a.ts:2: ${longLine}`,
+    ...Array.from({ length: 49 }, (_, index) => `a.ts:${index + 3}: 长`),
+  ]
+  expect(await fileTools.search_text.execute({ query: '长' }, ctx)).toEqual({
+    type: 'json',
+    value: {
+      text: matches.join('\n'),
+      count: 50,
+    },
+  })
+})
+
+it('已取消的搜索不返回匹配内容', async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'cancel-'))
+  writeFileSync(join(root.path, 'a.ts'), 'first')
   const stopped = {
-    ...ctx,
+    ...await context(root.path),
     signal: AbortSignal.abort(),
   }
   expect(await fileTools.search_text.execute({ query: 'first' }, stopped)).toEqual({

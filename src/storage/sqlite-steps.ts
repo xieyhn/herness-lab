@@ -76,7 +76,7 @@ export function createSqliteStepWriter(
               SELECT 1
               FROM tool_calls c
               WHERE c.step_id = s.id
-                AND c.model_output_json IS NULL
+                AND c.model_visible_output_json IS NULL
             )
         )
       )

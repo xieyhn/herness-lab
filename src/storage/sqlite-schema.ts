@@ -7,12 +7,12 @@ export function assertSqliteSchemaSupported(db: DatabaseSync): void {
         SELECT 1 FROM pragma_table_info('steps') WHERE name = 'has_pending_supplements'
       ))
       OR (name = 'tool_calls' AND NOT EXISTS (
-        SELECT 1 FROM pragma_table_info('tool_calls') WHERE name = 'model_output_json'
+        SELECT 1 FROM pragma_table_info('tool_calls') WHERE name = 'model_visible_output_json'
       ))
     )
   `).get()
   if (legacy)
-    throw new Error('该会话库使用旧版步骤结构，请使用新的 SQLite 数据库文件')
+    throw new Error('该会话库使用旧版步骤结构或工具结果结构，请使用新的 SQLite 数据库文件')
 }
 
 export function initializeSqliteSchema(db: DatabaseSync): void {
@@ -173,7 +173,7 @@ export function initializeSqliteSchema(db: DatabaseSync): void {
       status TEXT NOT NULL
         CHECK (status IN ('planned', 'started', 'returned', 'skipped', 'reconciled', 'unresolved')),
 
-      model_output_json TEXT CHECK (json_valid(model_output_json)),
+      model_visible_output_json TEXT CHECK (json_valid(model_visible_output_json)),
 
       PRIMARY KEY (step_id, call_id),
 
@@ -185,7 +185,7 @@ export function initializeSqliteSchema(db: DatabaseSync): void {
 
       CHECK (permission <> 'deny' OR status = 'skipped'),
 
-      CHECK ((status IN ('planned', 'started')) = (model_output_json IS NULL))
+      CHECK ((status IN ('planned', 'started')) = (model_visible_output_json IS NULL))
     ) STRICT;
 
     CREATE TRIGGER IF NOT EXISTS fixed_tool_call
@@ -194,6 +194,18 @@ export function initializeSqliteSchema(db: DatabaseSync): void {
     BEGIN
       SELECT RAISE(ABORT, '已记录的工具调用不可更改');
     END;
+
+    CREATE TABLE IF NOT EXISTS tool_outputs (
+      id TEXT PRIMARY KEY,
+      step_id INTEGER NOT NULL,
+      call_id TEXT NOT NULL,
+      format TEXT NOT NULL CHECK (format IN ('text', 'json')),
+      content TEXT NOT NULL,
+      total_chars INTEGER NOT NULL CHECK (total_chars >= 0),
+
+      UNIQUE (step_id, call_id),
+      FOREIGN KEY (step_id, call_id) REFERENCES tool_calls(step_id, call_id)
+    ) STRICT;
 
     CREATE TABLE IF NOT EXISTS tool_approvals (
       id TEXT PRIMARY KEY,

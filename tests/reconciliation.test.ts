@@ -342,6 +342,64 @@ it.each(['可用', '停用'])('原模型%s，末步核对后按原步数上限�
   expect(alternate.doStreamCalls).toHaveLength(0)
 })
 
+it('长原文写入失败时回滚回执，再次核对仅发布一份错误原文，不重复提交', async () => {
+  using db = new DatabaseSync(':memory:')
+  const { open, execute, lookup } = service()
+  const model = toolModel('submit', { n: 1 })
+  const detail = '业务拒绝'.repeat(3000)
+  execute.mockResolvedValue({
+    type: 'text',
+    value: '已受理'.repeat(3000),
+  })
+  lookup.mockResolvedValue({
+    status: 'resolved',
+    output: { type: 'error-text', value: detail },
+  })
+
+  await using h = open(db, model)
+  const session = await h.createSession({ profileId: 'p' })
+  db.exec(`
+    CREATE TEMP TRIGGER fail_output AFTER INSERT ON tool_outputs
+    BEGIN SELECT RAISE(ABORT, '原文未提交'); END;
+  `)
+
+  await expect(session.runTurn('提交')).rejects.toThrow('原文未提交')
+  expect(db.prepare('SELECT status, output_json FROM tool_attempts').all()).toEqual([
+    { status: 'interrupted', output_json: null },
+  ])
+  const pause = await interruptedTools(h, session.id)
+  await expect(h.resumeSession(pause)).rejects.toThrow('原文未提交')
+  expect(db.prepare('SELECT status, model_visible_output_json FROM tool_calls').all()).toEqual([
+    { status: 'started', model_visible_output_json: null },
+  ])
+  expect(db.prepare('SELECT id FROM tool_outputs').all()).toEqual([])
+  expect(model.doStreamCalls).toHaveLength(1)
+
+  db.exec('DROP TRIGGER fail_output')
+  const retry = await interruptedTools(h, session.id)
+  const result = await h.resumeSession(retry)
+  const [saved] = await h.getTurns(session.id)
+  const output = saved?.steps[0]?.localToolResults[0]?.output
+  assert.ok(output?.type === 'error-json')
+  const { resultId } = z.object({
+    resultId: z.uuid(),
+    truncated: z.literal(true),
+  }).parse(output.value)
+  expect(db.prepare('SELECT id, format, content FROM tool_outputs').all()).toEqual([
+    { id: resultId, format: 'text', content: detail },
+  ])
+  expect(result.steps[0]?.localToolResults[0]?.output).toEqual(output)
+  expect(model.doStreamCalls[1]?.prompt.at(-1)).toMatchObject({
+    role: 'tool',
+    content: [
+      { output },
+    ],
+  })
+  expect(saved?.steps[0]?.localCalls[0]?.outcome).toBe('reconciled')
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(lookup).toHaveBeenCalledTimes(2)
+})
+
 it('部分核对出现技术故障，保存已确认项，重启后只重试未确认的调用', async () => {
   using db = new DatabaseSync(':memory:')
   const { open, interrupt, lookup, execute, model } = service()

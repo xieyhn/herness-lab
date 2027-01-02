@@ -3,6 +3,7 @@ import type { RecordProgress, ToolProgress } from './store.ts'
 import type { GetTool, ToolExecutionMode } from './tool-catalog.ts'
 import type { ToolAction } from './tool-plan.ts'
 import PQueue from 'p-queue'
+import { processToolOutput } from './tool-output.ts'
 
 interface LocalToolBatch {
   actions: ToolAction[]
@@ -15,7 +16,7 @@ interface LocalToolBatch {
 
 type ToolCompletion = Pick<
   Extract<ToolProgress, { type: 'tool-end' }>,
-  'outcome' | 'output'
+  'outcome' | 'output' | 'fullOutput'
 >
 
 function skipped(value: string): ToolCompletion {
@@ -76,20 +77,19 @@ export async function runLocalTools(batch: LocalToolBatch): Promise<ToolResultPa
     const { call, recoveryData } = action
     const { toolCallId, toolName } = call
 
-    async function finish({ outcome, output }: ToolCompletion): Promise<ToolResultPart> {
+    async function finish(completion: ToolCompletion): Promise<ToolResultPart> {
       // 关闭时仍需保存确定的结果，否则重启会把已返回的副作用误判为待核对。
       await record({
         type: 'tool-end',
         toolCallId,
-        outcome,
-        output,
+        ...completion,
       })
 
       return {
         type: 'tool-result',
         toolCallId,
         toolName,
-        output,
+        output: completion.output,
       }
     }
 
@@ -121,13 +121,19 @@ export async function runLocalTools(batch: LocalToolBatch): Promise<ToolResultPa
         if (signal.aborted || failure)
           return stopped()
 
+        // 查询页只进入模型历史，永远不成为下一次查询的原文。
+        if (tool.kind === 'output-query') {
+          const output = await tool.execute(call.input)
+          return finish({ outcome: 'returned', output })
+        }
+
         const output = tool.hasSideEffects
           ? await tool.execute(call.input, recoveryData)
           : await tool.execute(call.input)
 
         return finish({
           outcome: 'returned',
-          output: structuredClone(output),
+          ...processToolOutput(output, tool.maxToolOutputChars),
         })
       },
     }

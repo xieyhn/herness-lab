@@ -30,7 +30,7 @@ export function commitTurnEnd(
         WHERE s.turn_id = turns.id
           AND (
             (s.finish_reason IS NULL AND s.interruption IS NULL)
-            OR (c.call_id IS NOT NULL AND c.model_output_json IS NULL)
+            OR (c.call_id IS NOT NULL AND c.model_visible_output_json IS NULL)
           )
       )
     RETURNING cancel_requested

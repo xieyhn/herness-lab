@@ -43,19 +43,19 @@ function readStoredCall(row: Record<string, SQLOutputValue>): StoredToolCall {
   if (row.recovery_data_json !== null)
     call.recoveryData = z.json().parse(JSON.parse(z.string().parse(row.recovery_data_json)))
 
-  if (row.model_output_json !== null) {
+  if (row.model_visible_output_json !== null) {
     const [result] = localToolResultsSchema.parse([
       {
         type: 'tool-result',
         toolCallId: call.toolCallId,
         toolName: call.toolName,
-        output: JSON.parse(z.string().parse(row.model_output_json)),
+        output: JSON.parse(z.string().parse(row.model_visible_output_json)),
       },
     ])
     if (!result)
       throw new Error('已完成的工具调用缺少结果')
 
-    call.modelOutput = result.output
+    call.modelVisibleOutput = result.output
   }
 
   return call
@@ -83,7 +83,7 @@ export function readActivePause(db: DatabaseSync, sessionId: string): ActivePaus
       c.has_side_effects,
       c.recovery_data_json,
       c.preview,
-      c.model_output_json,
+      c.model_visible_output_json,
       (SELECT count(*) FROM model_attempts WHERE step_id = s.id) AS attempt_count,
       a.id,
       a.purpose,

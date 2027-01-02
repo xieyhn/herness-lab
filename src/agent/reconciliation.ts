@@ -1,6 +1,7 @@
 import type { TurnEnd } from './step-completion.ts'
 import type { ReconciliationResult, ResumedTurnRecorder, StoredToolCall } from './store.ts'
 import type { GetTool, ToolOutput } from './tool-catalog.ts'
+import { processToolOutput } from './tool-output.ts'
 import { hasPendingToolWork, needsReconciliation, recheckTool } from './tool-plan.ts'
 
 export type ToolCallReconciliationOutcome
@@ -47,7 +48,7 @@ async function reconcileCall(
 
   return {
     status: 'reconciled',
-    output: structuredClone(result.output),
+    ...processToolOutput(result.output, tool.maxToolOutputChars),
   }
 }
 
@@ -86,7 +87,7 @@ export async function reconcileCalls(
         ? endAfterTools
         : null,
     )
-    updated[index] = { ...call, status: result.status, modelOutput: result.output }
+    updated[index] = { ...call, status: result.status, modelVisibleOutput: result.output }
     if (end)
       return { status: 'finished', end, calls: updated }
   }

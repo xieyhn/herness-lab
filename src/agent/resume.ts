@@ -24,15 +24,15 @@ function completedTurn(context: ResumeTurnContext, calls: StoredToolCall[], end:
   if (resumeStep.type !== 'tools')
     throw new Error('核对收尾缺少原工具步骤')
 
-  const localToolResults = calls.map(({ toolCallId, toolName, modelOutput }) => {
-    if (!modelOutput)
+  const localToolResults = calls.map(({ toolCallId, toolName, modelVisibleOutput }) => {
+    if (!modelVisibleOutput)
       throw new Error('核对收尾缺少模型可见结果')
 
     return {
       type: 'tool-result' as const,
       toolCallId,
       toolName,
-      output: modelOutput,
+      output: modelVisibleOutput,
     }
   })
 

@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { ChildProcess, execFileSync } from 'node:child_process'
 import { existsSync, mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -7,6 +7,7 @@ import { assert, expect, it, vi } from 'vitest'
 import { createHarness } from '../src/harness.ts'
 import { resolveShellConfig } from '../src/shell/config.ts'
 import { executeShell } from '../src/shell/execute.ts'
+import { stopProcessTree } from '../src/shell/process-tree.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { shell } from '../src/tools/shell.ts'
 import { openWorkspace } from '../src/workspace/workspace.ts'
@@ -29,16 +30,14 @@ function request(cwd: string, command: string) {
   }
 }
 
-it('宿主配置缺省时使用约定值，无效的超时和字节预算在启动前报错', () => {
+it('宿主配置缺省时使用约定值，无效超时和宽限期在启动前报错', () => {
   expect(resolveShellConfig({ env })).toMatchObject({
     timeoutMs: 120_000,
-    maxOutputBytes: 32_768,
     terminationGraceMs: 2_000,
   })
 
   expect(() => resolveShellConfig({ env, timeoutMs: 0 })).toThrow('timeoutMs')
   expect(() => resolveShellConfig({ env, terminationGraceMs: Number.NaN })).toThrow('terminationGraceMs')
-  expect(() => resolveShellConfig({ env, maxOutputBytes: -1 })).toThrow('maxOutputBytes')
 })
 
 it('启动失败与取消发生在执行前时都不产生文件', async () => {
@@ -93,7 +92,8 @@ it('进程只使用宿主明确传入的覆盖率目录，启动时不改写审�
     expect(result).toMatchObject({
       status: 'exited',
       exitCode: 0,
-      stdout: { text: 'unset' },
+      stdout: 'unset',
+      stderr: '',
     })
     expect(options.env).not.toHaveProperty('NODE_V8_COVERAGE')
   }
@@ -102,30 +102,82 @@ it('进程只使用宿主明确传入的覆盖率目录，启动时不改写审�
   }
 })
 
-it('超量输出后持续消费两路管道，分别保留首尾', async () => {
+it('两路管道独立收集完整长输出，保留开头的 BOM 和跨次写入的 UTF-8 字符', async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'shell-stream-'))
   writeFileSync(join(root.path, 'logs.cjs'), [
-    'const log = "x".repeat(2 * 1024 * 1024)',
-    'process.stdout.write("out: " + log + " passed")',
-    'process.stderr.write("err: " + log + " failed")',
+    'const log = "x".repeat(1024 * 1024)',
+    'const message = Buffer.from("🚀完成")',
+    'process.stdout.write("\\uFEFF" + log)',
+    'process.stdout.write(message.subarray(0, 2))',
+    'process.stderr.write(log + "错误" + log)',
+    'process.stdout.write(message.subarray(2))',
+    'process.stdout.write(log)',
   ].join('\n'))
 
-  const result = await executeShell({
-    ...request(root.path, 'node logs.cjs'),
-    maxOutputBytes: 19,
-  })
+  const result = await executeShell(request(root.path, 'node logs.cjs'))
 
+  const log = 'x'.repeat(1024 * 1024)
   expect(result).toMatchObject({
     status: 'exited',
     exitCode: 0,
-    stdout: { text: 'out: xx\n…\n passed', clipped: true },
-    stderr: { text: 'err: xx\n…\n failed', clipped: true },
+    stdout: `\uFEFF${log}🚀完成${log}`,
+    stderr: `${log}错误${log}`,
   })
 })
 
 it.skipIf(process.platform === 'win32')('进程收到信号时保留信号名称', async () => {
   const result = await executeShell(request(tmpdir(), 'kill -TERM $$'))
   expect(result).toMatchObject({ status: 'signaled', signal: 'SIGTERM' })
+})
+
+it.skipIf(process.platform === 'win32')('强制终止后探测暂时被拒绝，确认进程组消失才报告回收成功', async () => {
+  const child = Object.assign(new ChildProcess(), { pid: 12345, exitCode: 0 })
+  let forced = false
+  let probes = 0
+  using kill = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+    if (signal === 'SIGKILL')
+      forced = true
+    if (signal === 0 && forced) {
+      probes++
+      const code = probes === 1
+        ? 'EPERM'
+        : 'ESRCH'
+      throw Object.assign(new Error(code), { code })
+    }
+    return true
+  })
+
+  expect(await stopProcessTree(child, 1)).toBe(true)
+  expect(probes).toBe(2)
+  expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([
+    [-child.pid, 'SIGTERM'],
+    [-child.pid, 'SIGKILL'],
+  ])
+})
+
+it.skipIf(process.platform === 'win32')('发送终止信号被拒绝时不把权限错误当成退出探测', async () => {
+  const child = Object.assign(new ChildProcess(), { pid: 12345, exitCode: 0 })
+  using kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+  })
+
+  expect(await stopProcessTree(child, 1)).toBe(false)
+  expect(kill.mock.calls).toEqual([
+    [-child.pid, 'SIGTERM'],
+  ])
+})
+
+it.skipIf(process.platform === 'win32')('直到清理时限仍无法探测进程组时保留未确认状态', async () => {
+  const child = Object.assign(new ChildProcess(), { pid: 12345, exitCode: 0 })
+  using kill = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+    if (signal === 0)
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+    return true
+  })
+
+  expect(await stopProcessTree(child, 1)).toBe(false)
+  expect(kill).toHaveBeenCalledWith(-child.pid, 'SIGKILL')
+  expect(kill).toHaveBeenLastCalledWith(-child.pid, 0)
 })
 
 // 两层进程故意忽略 SIGTERM，验证宽限期结束后仍能回收不持有输出管道的后代。
@@ -163,9 +215,7 @@ it('超时后回收命令及其子进程，保留已收集的输出', async () =
 
   expect(result).toMatchObject({
     status: 'timed-out',
-    stdout: {
-      text: expect.stringContaining('starting'),
-    },
+    stdout: expect.stringContaining('starting'),
   })
   expectWorkerStopped(root.path)
 }, 10_000)
@@ -210,10 +260,10 @@ it.each(['用户取消', 'Harness 关闭'])('%s后等待进程退出，保存确
 
     expectWorkerStopped(root.path)
     expect(model.doStreamCalls).toHaveLength(1)
-    const call = db.prepare('SELECT status, model_output_json FROM tool_calls').get()
-    assert.ok(call && typeof call.model_output_json === 'string')
+    const call = db.prepare('SELECT status, model_visible_output_json FROM tool_calls').get()
+    assert.ok(call && typeof call.model_visible_output_json === 'string')
     expect(call.status).toBe('returned')
-    expect(JSON.parse(call.model_output_json)).toMatchObject({
+    expect(JSON.parse(call.model_visible_output_json)).toMatchObject({
       type: 'json',
       value: { status: 'cancelled' },
     })
