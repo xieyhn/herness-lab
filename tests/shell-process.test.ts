@@ -225,7 +225,7 @@ it.each(['用户取消', 'Harness 关闭'])('%s后等待进程退出，保存确
   createWorker(root.path)
   using db = new DatabaseSync(':memory:')
   const model = toolModel('shell', { command: 'node run.cjs' })
-  const resource = await openWorkspace(root.path, {
+  const workspace = await openWorkspace(root.path, {
     shell: { env, terminationGraceMs: 100 },
   })
   const harness = createHarness({
@@ -234,7 +234,7 @@ it.each(['用户取消', 'Harness 关闭'])('%s后等待进程退出，保存确
     models: [model],
     async resolveProfile() {
       return {
-        resource,
+        workspace,
         defaultModel: model,
         instructions: '检查进程',
         tools: { shell: 'allow' },

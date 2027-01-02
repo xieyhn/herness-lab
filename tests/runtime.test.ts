@@ -13,6 +13,7 @@ import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { scriptedModel, toolModel } from './model.ts'
 import { workerExit } from './runtime-worker.ts'
+import { emptyWorkspace } from './test-workspace.ts'
 
 function open(sessionCatalog: SessionCatalog) {
   const model = scriptedModel(() => [])
@@ -20,7 +21,7 @@ function open(sessionCatalog: SessionCatalog) {
     instructions: '测试',
     defaultModel: model,
     tools: {},
-    resource: null,
+    workspace: await emptyWorkspace,
   }))
 
   const h = createHarness({
@@ -201,7 +202,7 @@ it('工具执行和关闭期间拒绝其他进程接手，在途结果提交后�
         defaultModel: model,
         instructions: '测试',
         tools: { lookup: 'allow' },
-        resource: null,
+        workspace: await emptyWorkspace,
       }
     },
   })
@@ -329,7 +330,7 @@ function openWithApproval(db: DatabaseSync) {
       return {
         defaultModel: model,
         instructions: '测试',
-        resource: null,
+        workspace: await emptyWorkspace,
         tools: { read: 'ask' },
       }
     },

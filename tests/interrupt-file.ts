@@ -12,7 +12,7 @@ async function main(): Promise<void> {
   const [, , root, toolName] = process.argv
   assert.ok(root && (toolName === 'create_file' || toolName === 'edit_file'))
   const db = new DatabaseSync(join(root, 'history.sqlite'))
-  const resource = await openWorkspace(join(root, 'workspace'))
+  const workspace = await openWorkspace(join(root, 'workspace'))
   const path = 'answer.ts'
   const input = toolName === 'create_file'
     ? { path, content: 'export const answer = 42\n' }
@@ -52,7 +52,7 @@ async function main(): Promise<void> {
     async resolveProfile() {
       return {
         defaultModel: model,
-        resource,
+        workspace,
         instructions: '修改工作区',
         tools: {
           read_file: 'allow',

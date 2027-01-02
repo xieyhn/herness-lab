@@ -12,9 +12,9 @@ type Decision
 
 export type PolicyResult = Decision['action'] | Decision
 
-export type ToolPolicies<Inputs, Resource> = {
+export type ToolPolicies<Inputs> = {
   [K in keyof Inputs]?: PolicyResult | (
-    (input: Inputs[K], context: ToolContext<Resource>) => PolicyResult | Promise<PolicyResult>
+    (input: Inputs[K], context: ToolContext) => PolicyResult | Promise<PolicyResult>
   )
 }
 

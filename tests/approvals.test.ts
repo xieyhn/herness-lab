@@ -1,48 +1,63 @@
 import type { ToolApprovalPause } from '../src/agent/pauses.ts'
 import { randomUUID } from 'node:crypto'
+import { mkdtempDisposableSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { assert, expect, it, onTestFinished, vi } from 'vitest'
 import { hasPendingApproval } from '../src/agent/approvals.ts'
 import { TurnConflictError } from '../src/agent/store.ts'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
-import { orderTools } from '../src/tools/orders.ts'
+import { fileTools } from '../src/tools/files.ts'
+import { openWorkspace } from '../src/workspace/workspace.ts'
 import { scriptedModel } from './model.ts'
 import { getPause } from './pause.ts'
 
 async function setup() {
-  const db = new DatabaseSync(':memory:')
+  const root = mkdtempDisposableSync(join(tmpdir(), 'approvals-'))
+  onTestFinished(() => root.remove())
+
+  const paths = [
+    'README.md',
+    'design.md',
+    'draft.md',
+    'private.md',
+  ]
+  for (const path of paths)
+    writeFileSync(join(root.path, path), `文件内容 ${path}`)
+
+  const workspace = await openWorkspace(root.path)
   const requested = Promise.withResolvers<void>()
-  const calls = ['1', '2', '3', '4'].map(orderId => ({
-    toolName: 'read_order',
-    input: { orderId },
+  const calls = paths.map(path => ({
+    toolName: 'read_file',
+    input: { path },
   }))
   const model = scriptedModel(() => {
     requested.resolve()
     return calls.splice(0)
   })
-  const execute = vi.fn(orderTools.read_order.execute)
+  const execute = vi.fn(fileTools.read_file.execute)
+  const db = new DatabaseSync(':memory:')
   const sessionCatalog = createSqliteSessionCatalog(db)
   const h = createHarness({
     sessionCatalog,
     models: [model],
     tools: {
-      read_order: { ...orderTools.read_order, execute },
+      read_file: { ...fileTools.read_file, execute },
     },
     async resolveProfile() {
       return {
         defaultModel: model,
-        resource: {
-          orders: new Map<string, string>(),
-        },
-        instructions: '查订单',
+        workspace,
+        instructions: '查看项目文档',
         tools: {
-          read_order: ({ orderId }) => {
-            if (orderId === '1')
+          read_file: ({ path }) => {
+            if (path === 'README.md')
               return 'allow'
-            if (orderId === '4')
+            if (path === 'private.md')
               return 'deny'
-            return { action: 'ask', reason: '跨部门' }
+            return { action: 'ask', reason: '内部文档' }
           },
         },
       }
@@ -58,8 +73,8 @@ async function setup() {
     }
   })
 
-  const session = await h.createSession({ profileId: 'east' })
-  const handle = session.startTurn('查询四笔订单')
+  const session = await h.createSession({ profileId: 'project' })
+  const handle = session.startTurn('读取四份文档')
   await Promise.race([requested.promise, handle.result])
   const delivery = handle.steer('未进入下一步的补充')
   const turn = await handle.result
@@ -103,7 +118,7 @@ it('释放会话后仍能逐项答复，部分答复不可恢复，答复齐全�
   })
   expect(details).toMatchObject({
     ...pauseRef,
-    profileId: 'east',
+    profileId: 'project',
     createdAt: expect.any(String),
     status: 'waiting',
   })
@@ -113,9 +128,9 @@ it('释放会话后仍能逐项答复，部分答复不可恢复，答复齐全�
   expect(details.calls[3]?.approvalRequest).toBeNull()
   expect(details.calls[1]).toMatchObject({
     toolCallId: 'call-2',
-    toolName: 'read_order',
-    input: { orderId: '2' },
-    permissionReason: '跨部门',
+    toolName: 'read_file',
+    input: { path: 'design.md' },
+    permissionReason: '内部文档',
     approvalRequest: {
       requestedAt: expect.any(String),
       decision: null,
@@ -129,7 +144,7 @@ it('释放会话后仍能逐项答复，部分答复不可恢复，答复齐全�
     id: first.id,
     decision: 'approved' as const,
     decidedBy: 'alice',
-    comment: '允许本次查询',
+    comment: '允许本次读取',
   }
   await h.decideApproval(pauseRef, answer)
   const partial = await approvalPause(h, session.id)
@@ -210,7 +225,7 @@ it('用答复前查询的详情恢复时，按已保存的决定执行，审批�
   expect(details.calls.filter(hasPendingApproval)).toHaveLength(2)
   const turn = await h.resumeSession(details)
   expect(turn.status).toBe('finished')
-  expect(execute.mock.calls.map(([input]) => input.orderId).toSorted()).toEqual(['1', '2'])
+  expect(execute.mock.calls.map(([input]) => input.path).toSorted()).toEqual(['README.md', 'design.md'])
   const step = turn.steps[0]
   assert.ok(step)
   expect(step.localToolResults.map(result => result.toolCallId)).toEqual([
@@ -218,6 +233,18 @@ it('用答复前查询的详情恢复时，按已保存的决定执行，审批�
     'call-2',
     'call-3',
     'call-4',
+  ])
+  expect(step.localToolResults.map(result => result.output)).toMatchObject([
+    {
+      type: 'json',
+      value: { text: '1: 文件内容 README.md' },
+    },
+    {
+      type: 'json',
+      value: { text: '1: 文件内容 design.md' },
+    },
+    { type: 'error-text' },
+    { type: 'error-text' },
   ])
   expect(step).not.toHaveProperty('recordedToolCalls')
   expect(await getPause(h, session.id)).toBeNull()
@@ -347,12 +374,12 @@ it('同一步同一原因再次暂停时，旧引用和旧审批答复不能用�
   }
 
   expect(await h.resumeSession(next)).toMatchObject({ status: 'finished', reason: 'stop' })
-  expect(execute.mock.calls.map(([input]) => input.orderId)).toEqual(['1'])
+  expect(execute.mock.calls.map(([input]) => input.path)).toEqual(['README.md'])
 })
 
 it('审批只属于原会话和原暂停，等待期间该会话不能切换模型，其他会话可继续', async () => {
   const { h, session, model, pauseRef } = await setup()
-  const other = await h.createSession({ profileId: 'east' })
+  const other = await h.createSession({ profileId: 'project' })
   const details = await approvalPause(h, session.id)
   const approvalRequest = details.calls[1]?.approvalRequest
   assert.ok(approvalRequest)
@@ -481,11 +508,11 @@ it('审批绑定原始参数和调用，答复后不可更换审批对象或改�
 
   const changeInput = db.prepare('UPDATE tool_calls SET input_json = ? WHERE call_id = ?')
   const changeDecision = db.prepare('UPDATE tool_approvals SET decision = ? WHERE id = ?')
-  expect(() => changeInput.run('{"orderId":"9"}', 'call-2')).toThrow('不可更改')
+  expect(() => changeInput.run('{"path":"private.md"}', 'call-2')).toThrow('不可更改')
   expect(() => changeDecision.run('rejected', approvalRequest.id)).toThrow('不可更改')
 
   expect((await approvalPause(h, session.id)).calls[1]).toMatchObject({
-    input: { orderId: '2' },
+    input: { path: 'design.md' },
     approvalRequest: reply,
   })
 })

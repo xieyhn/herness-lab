@@ -4,6 +4,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { scriptedModel } from './model.ts'
+import { emptyWorkspace } from './test-workspace.ts'
 
 async function setup() {
   const db = new DatabaseSync(':memory:')
@@ -20,7 +21,7 @@ async function setup() {
     async resolveProfile() {
       return {
         instructions: '测试',
-        resource: {},
+        workspace: await emptyWorkspace,
         tools: {},
         defaultModel: model,
         additionalModels: [alternate],

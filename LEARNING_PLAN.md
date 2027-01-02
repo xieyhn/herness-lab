@@ -1,13 +1,13 @@
 # Harness Lab 学习计划
 
-用 Node.js、TypeScript 和 Vercel AI SDK 从零实现可嵌入不同企业业务系统的无界面 Agent Harness。以编程 Agent 处理项目变更工单为主线，用订单 Agent 检验同一套运行时能否用于其他业务。协作方式见 [AGENTS.md](./AGENTS.md)。
+用 Node.js、TypeScript 和 Vercel AI SDK 从零实现可嵌入不同企业业务系统的无界面 Agent Harness。以编程 Agent 处理项目变更工单为主线，在第九阶段检验同一套运行时能否用于其他业务。协作方式见 [AGENTS.md](./AGENTS.md)。
 
 ## 当前进度
 
-- [x] **环境初始化**　旧版已封存，保留 TypeScript、Antfu ESLint、VS Code、pnpm 和本地环境变量配置。已安装 `ai`、`@ai-sdk/deepseek`、`p-queue`、`zod` 和 `vitest`。当前入口为 [src/index.ts](./src/index.ts)。
+- [x] **环境初始化**　旧版已封存，保留 TypeScript、Antfu ESLint、VS Code、pnpm 和本地环境变量配置。已安装 `ai`、`@ai-sdk/deepseek`、`minimatch`、`p-queue`、`zod` 和 `vitest`。当前入口为 [src/index.ts](./src/index.ts)。
 - **下一课**　第三阶段 3.11「通过本地工具接入联网搜索」。按 Profile 权限调用搜索服务，保留获准的来源和摘录，验证重启后能复用已有证据。
-- **近期验收**　已完成 3.10，主课进度为 21 / 52。通过 `pnpm typecheck`、`pnpm lint` 和 `git diff --check`。`env -u DEEPSEEK_API_KEY pnpm test` 在 macOS 上运行 16 个测试文件，188 项全部通过。覆盖忽略宿主同名工具与权限配置、内置查询与业务审批并存、禁止递归查询、按字符续读和搜索、会话与分支隔离、事务回滚、重启核对和进程退出探测。
-- **真实请求记录**　3.10 的[演示入口](./src/index.ts)通过 `pnpm start` 调用 DeepSeek Flash。宿主只配置 `shell` 审批。模型执行一次 `shell`，从临时项目生成的 51,192 字符测试日志中看到 798 字符的预览，使用 `search_tool_output` 定位 `FAIL`，再用 `read_tool_output` 从位置 25,560 读取 180 个字符，找出 `payment.test.ts` 和错误码 `PAYMENT_GATEWAY_TIMEOUT`。共 4 次模型请求，报告用量为 6,020 Token。
+- **近期验收**　已完成 3.10 和独立的工作区重构，主课进度为 21 / 52。通过 `pnpm typecheck`、`pnpm lint` 和 `git diff --check`。`env -u DEEPSEEK_API_KEY pnpm test` 在 macOS 上运行 16 个测试文件，202 项全部通过。覆盖搜索中根目录被替换、并发项目隔离、分支与审批恢复、隐藏文件和任意扩展名、二进制跳过、统一文本解码、发布中临时文件隔离、长结果查询、重启核对和进程退出探测。
+- **真实请求记录**　3.10 的[演示入口](./src/index.ts)通过 `pnpm start` 调用 DeepSeek Flash。宿主只配置 `shell` 审批。模型执行一次 `shell`，从临时项目生成的 51,192 字符测试日志中看到 798 字符的预览，使用 `search_tool_output` 定位 `FAIL`，再用 `read_tool_output` 从位置 25,560 读取 180 个字符，找出 `payment.test.ts` 和错误码 `PAYMENT_GATEWAY_TIMEOUT`。首次验收共 4 次模型请求，报告用量为 6,020 Token。工作区重构后复测通过，4 次模型请求共 6,057 Token。
 - **会话职责**　[Harness](./src/harness.ts) 创建时先取得执行权并修复本地记录。未完成的工作等待宿主调用 `resumeSession({ sessionId, pauseId })`。[Runtime](./src/agent/runtime.ts) 合并同一会话的并发打开请求，逐个校验目标，跟踪执行状态并回收实例。[Session](./src/agent/session.ts) 按提交顺序串行处理新轮次、继续和模型切换。不同会话可并发，批量继续的并发量由宿主控制。
 - **模型与工具**　[模型装配](./src/models.ts) 提供 Flash 和 Pro 实例，[模型目录](./src/agent/model-catalog.ts) 按 `provider` 和 `modelId` 查找实例。[Harness](./src/harness.ts) 在创建会话和切换模型时解析 Profile，校验模型与工具，只保存选定的模型引用和会话归属。只有新建会话未指定模型时才采用默认值。每轮出队时重新解析 Profile，检查已选模型，组装本轮工具和快照。真实跨供应商兼容性留到第八阶段验收。
 
@@ -18,8 +18,8 @@
 | 责任 | 目标 |
 |---|---|
 | 宿主应用 | 验证调用者身份，确定其有权访问的会话范围。每个授权范围使用独立的 Harness 实例，配套独立或仅能访问该范围的 `SessionCatalog`。当前 SQLite 实现可访问整个库，不同授权范围须使用不同数据库文件。 |
-| Profile 装配与工具范围 | 宿主注册模型和业务工具，通过 `resolveProfile` 提供指令、模型选择范围和 `Profile.tools`。其中的键决定模型可见和本地可查找的业务工具，值为固定规则或按参数与业务上下文判定的函数。未列出的业务工具不可见，显式拒绝的工具仍可见。Harness 为所有会话提供两个内置结果查询工具，新轮次和恢复时均忽略宿主提供的同名工具定义及权限规则。新轮次使用最新 Profile。继续时重新解析资源并复核权限。业务工具的执行范围限于原名单和当前名单的交集，原轮次的模型、指令和步数上限保持不变。宿主可取消当前执行以阻止后续调用，已执行的操作不会自动撤销。 |
-| 会话归属 | `profileId` 唯一标识宿主授权范围内的一份 Profile 及其业务资源归属。创建后不可切换，分支始终继承。改变角色或换到另一客户、项目或店铺时使用新的标识和会话，不能把原标识重新分配给其他资源。 |
+| Profile 装配与工具范围 | 宿主注册模型和业务工具，通过 `resolveProfile` 返回已打开的 `workspace`、指令、模型选择范围和 `Profile.tools`。`Profile.tools` 中的键决定模型可见和本地可查找的业务工具，值为固定规则或按参数与业务上下文判定的函数。未列出的业务工具不可见，显式拒绝的工具仍可见。Harness 为所有会话提供两个内置结果查询工具，新轮次和恢复时均忽略宿主提供的同名工具定义及权限规则。新轮次使用最新 Profile。继续时重新获取工作区并复核权限。业务工具的执行范围限于原名单和当前名单的交集，原轮次的模型、指令和步数上限保持不变。宿主可取消当前执行以阻止后续调用，已执行的操作不会自动撤销。 |
+| 会话归属 | `profileId` 唯一标识宿主授权范围内的一份 Profile 及其业务资源归属。创建后不可切换，分支始终继承。宿主负责保持 `profileId` 与工作区的稳定映射，包括重启、核对和继续执行时。会话表不保存工作区标识。切换项目或授权范围时使用新的标识和会话。 |
 | Runtime 与 Session | 管理生命周期、取消和并发。会话隔离历史，轮次持有自己的补充输入，每一步记录实际使用的消息和结果。 |
 | 执行与业务策略 | 由项目实现 Agent Loop、上下文选择、工具调度、任务验收、Memory 策略和多 Agent 协作。审批按具体调用逐项处理，恢复前复核权限。 |
 | 通用基础设施 | 复用 AI SDK 的模型协议与流式解析、Zod 的参数校验、p-queue 的任务调度和 SQLite 的存储能力。按需评估 Tokenizer、MCP SDK 和 OpenTelemetry。 |
@@ -27,7 +27,7 @@
 通过以下场景检验可复用性。更换模型、业务或数据库时，应能保留 Runtime、Session、执行循环和工具调度的实现。
 
 - **更换模型供应商**　第二阶段第 6 课分离供应商配置。第四阶段按模型计算上下文预算。第八阶段第 3 课使用获准发送的样例数据接入第二家供应商，在不修改运行核心的前提下验证真实请求、切换和降级。
-- **更换业务**　3.1 分离工具声明和本地执行。3.2 按轮选择工具，用订单 Agent 验证资源归属，3.3 保留离线用例。3.7 和 3.8 分别用宿主提供操作 ID 的模拟工单和按文件内容核对的编程 Agent 验证同一套恢复流程。9.3 完成订单业务的多轮实战。
+- **更换业务**　3.1 分离工具声明和本地执行。3.2 按轮选择工具，3.3 用两个项目中的同名文件验证工作区隔离。3.7 和 3.8 分别用宿主提供操作 ID 的模拟工单和按文件内容核对的编程 Agent 验证同一套恢复流程。9.3 完成订单业务的多轮实战。
 - **更换存储**　运行核心依赖独立存储接口，数据库驱动、SQL 和事务细节由具体实现负责。本轮仅实现 SQLite，其他数据库的实际兼容性需在接入时单独验证。
 
 ## 旧版归档
@@ -97,17 +97,19 @@
 
 从读取两个不同项目的依赖，逐步扩展到经批准的实际变更。执行有副作用的操作前先落实授权。
 
-- [x] **1. 工具定义与注册（上）**　[工具目录](./src/agent/tool-catalog.ts) 的 `defineTool` 将描述、参数 Schema 和执行函数定义在一起。`createToolCatalog` 为每个业务工具保存一份声明和本地执行函数。`resolveHostPolicies` 只提取业务工具的权限规则，检查名称与注册情况。`selectTools` 合并本轮业务工具和内置结果查询工具，生成 SDK 声明 `modelTools` 和本地查找函数 `getTool`。[文件工具](./src/tools/files.ts)与[订单工具](./src/tools/orders.ts)共用同一套注册方式，新增工具无需修改调度器。
+- [x] **1. 工具定义与注册（上）**　[工具目录](./src/agent/tool-catalog.ts) 的 `defineTool` 将描述、参数 Schema 和执行函数定义在一起。`createToolCatalog` 为每个业务工具保存一份声明和本地执行函数。`resolveHostPolicies` 只提取业务工具的权限规则，检查名称与注册情况。`selectTools` 合并本轮业务工具和内置结果查询工具，生成 SDK 声明 `modelTools` 和本地查找函数 `getTool`。[文件工具](./src/tools/files.ts)与[Shell 工具](./src/tools/shell.ts)共用同一套注册方式，新增工具无需修改调度器。
 - [x] **1. 统一工具目录与本地调度（下）**　同一个 Harness 只装配一次工具目录。SDK 解析模型调用，运行时负责查找、调度和回传本地执行结果。
   - [x] **存储调整**　会话不存指令和工具列表。保留每轮的实际配置及各步的调用、输入、执行状态和结果。分支沿用分支点模型，继承历史按原轮次读取。
   - [x] **运行时与应用装配**　持久化和执行循环共用同一份轮次快照。`createSession` 接收未注册的模型时拒绝创建会话。Profile 更新后，原会话与分支的新轮次使用最新指令和工具范围，历史记录保持原样。
   - [x] **调用与验收**　[工具调度器](./src/agent/tools.ts) 在记录 `started` 前后检查取消，写入失败时不执行工具。业务错误也可作为 `returned` 保存。SDK 已生成结果的调用不重复调度。
   - [x] **参数与异常响应**　SDK 按声明解析参数一次，工具使用已记录的参数。同一步内出现重复调用 ID 时，保留正文和用量，以 `request-failed` 结束本轮，不执行本步的本地工具。后续轮次仍可正常开始。
 - [x] **2. 动态解析 Profile（上）**　创建会话时保存 `profileId` 和初始模型。新轮次出队后调用一次 `resolveProfile`，在本次执行期间共用同一份指令、模型和工具集合。继续时按 3.6 和 3.7 复核，单独核对外部结果时无需取得原模型。已验证同轮稳定、下轮更新、名单外工具不执行、分支与重开保留归属，以及停用后仍可读取历史。
-- [x] **2. 泛型业务上下文与工具执行（下）**　宿主按 `profileId` 提供业务资源。[Harness](./src/harness.ts) 在轮次出队后将资源、会话 ID、`profileId` 和取消信号交给[工具目录](./src/agent/tool-catalog.ts)，绑定到本轮执行函数。并发会话分别读取各自的[工作区](./src/workspace/workspace.ts)中的项目配置或查询不同店铺的[同号订单](./src/tools/orders.ts)。重开和分支保留归属。宿主撤销资源映射后，新轮次在模型请求前被拒绝，历史仍可读取。
-- [x] **3. 运行时自动化回归测试**　`pnpm test` 使用[模拟模型](./tests/model.ts)和隔离的 SQLite 数据库运行 Vitest。[工具调度用例](./tests/tools.test.ts)覆盖参数只转换一次、重复 ID、名单外工具、取消和写入失败，验证工具复用返回对象时，实时结果、历史记录和后续模型输入仍保留每次调用的值。[资源与恢复用例](./tests/resources.test.ts)覆盖 Profile 更新与失效、项目和订单隔离、重开与分支。
+- [x] **2. 工作区与工具执行（下）**　宿主使用 [openWorkspace](./src/workspace/workspace.ts) 打开项目目录，每份 Profile 必须提供一个 `Workspace` 实例。实例提供规范化的根路径 `root` 和根据路径、设备号、目录 inode 生成的 `id`，不要求配置 Shell。[Harness](./src/harness.ts) 为本次权限判断、准备、执行和核对提供 `ToolContext.workspace`。业务工具直接调用宿主服务，内置结果查询只访问会话可见的工具结果。
+- [x] **3. 运行时自动化回归测试**　`pnpm test` 使用[模拟模型](./tests/model.ts)和隔离的 SQLite 数据库运行 Vitest。[工具调度用例](./tests/tools.test.ts)覆盖参数只转换一次、重复 ID、名单外工具、取消和写入失败，验证工具复用返回对象时，实时结果、历史记录和后续模型输入仍保留每次调用的值。[工作区归属测试](./tests/profile-workspace.test.ts)覆盖并发项目隔离、撤权、重开、分支和审批恢复。
 - [x] **4. 工具分组与并发执行**　[工具目录](./src/agent/tool-catalog.ts)默认采用 `exclusive`。[执行模块](./src/agent/tools.ts)在每个 Step 内按调用顺序合并连续的 `parallel` 工具，每个独占调用单独成组。组间串行，组内用 PQueue 按 `maxConcurrentTools` 限流，默认每个 Session 最多并发 4 个工具，不同 Session 独立执行。[并发测试](./tests/concurrency.test.ts)验证组内补位、独占顺序、会话隔离、排队取消、保存失败后的收尾，以及结果按原顺序回传和恢复。
-- [x] **5. 受限读取与搜索**　宿主按 Profile 提供[工作区](./src/workspace/workspace.ts)，负责枚举可访问的相对路径和逐行读取。[文件工具](./src/tools/files.ts)用 `find_files` 匹配路径，最多进入 8 层子目录。`search_text` 按字面量搜索，每个文件最多返回 50 个匹配行。`read_file` 默认读 60 行，最多 200 行。工具返回请求范围内的文本和实际条目数 `count`，长结果交由 Harness 统一处理。[工作区测试](./tests/workspace.test.ts)覆盖访问范围、取消、长文本和模型收到拒绝后在同轮改查可用文件。
+- [x] **5. 文件查找、读取与搜索**　[文件工具](./src/tools/files.ts)用 `find_files` 匹配 glob，包含隐藏文件和二进制文件。查找和搜索最多进入 8 层子目录。`search_text` 区分大小写，按字面量搜索，每个文件最多返回 50 个匹配行。`read_file` 默认读 60 行，最多 200 行。工具返回文本和实际条目数 `count`，长结果交由 Harness 统一处理。
+  - **工作区范围**　[文件访问](./src/workspace/file-access.ts)使用工作区内的相对路径，拒绝越界、符号链接、多重硬链接和特殊文件。没有文件名、扩展名或目录排除规则。`.env`、`.git` 和 `node_modules` 也在范围内。宿主授权前需考虑读取和搜索结果会进入会话历史和模型请求。
+  - **文本处理**　按文件内容判断能否无损解码为 UTF-8 或带 BOM 的 UTF-16，含空字符的内容按非文本处理。搜索逐个读取完整文件，跳过非文本和不支持的编码。直接读取此类文件会返回错误。搜索不建立编辑依据。见[工作区测试](./tests/workspace.test.ts)。
 - [x] **6. 工具授权与人工审批**　对本轮可用业务工具的具体调用，按身份、资源和参数决定直接执行、拒绝或等待人工审批。`toolCallsToPlan` 仅表示仍需判定的调用。持久化审批请求、决定和对应调用，重启后能找回待审批项。等待时不持有事务，不写入 `started`。批准后复核权限和取消状态，拒绝、撤权或仍在等待时均不触发 `execute`。
   - [x] **上 · 逐次判定与整步暂停**　[调用计划](./src/agent/tool-plan.ts)使用已解析的参数逐次判定。[记录器](./src/storage/sqlite-recorder.ts)在同一事务中保存本步响应和[各次调用及审批请求](./src/storage/sqlite-tools.ts)。首次制定计划时，任一调用需要审批就返回 `paused`，本步所有本地工具均未启动。已验证同一步多项审批、权限检查异常、判定中取消与审批写入失败时的回滚。
   - [x] **中 · 查询、答复与取消**　通过 `getSessionState(sessionId)` 取得暂停详情。`tool-approval` 的 `calls` 按原顺序包含本步本地调用，用 `hasPendingApproval` 筛选未答复项。宿主认证审批人，用 `decideApproval(ref, { id, decision, decidedBy, comment? })` 逐项答复。执行和核对分别对应 `execute` 与 `reconcile`，审批只对原调用和用途有效。答复不会触发执行。取消整轮用 `cancelTurn(ref)`。见[审批测试](./tests/approvals.test.ts)。
@@ -116,7 +118,7 @@
   - [x] **按状态继续**　[继续原步骤](./src/agent/resume.ts)时先核对已启动且结果未知的副作用，再处理其余调用。`planned` 获准后首次执行。`started` 的只读调用可重试，有副作用的调用只允许核对。`returned`、`reconciled`、`skipped` 和 `unresolved` 直接复用模型可见结果，无需重新审批已保存的结果。已完成的读取保留当时内容，不自动刷新。
   - [x] **核对结果**　[只读核对](./src/agent/reconciliation.ts)返回 `resolved` 时采用获准输出，包括业务失败。核对被拒、无权限或正常返回未知时，保存 `unresolved` 和通用 `error-text`，告知模型原操作可能已生效、结果未知。未提供 `reconcile` 时，继续会话直接记录未知结果，不申请核对审批，不重放原操作。拒绝首次执行则说明操作未执行。技术故障保留待核对事实，不伪造业务结论。见[核对测试](./tests/reconciliation.test.ts)。
 - [x] **8. 文件修改与核对**　[文件工具](./src/tools/files.ts)提供 `create_file` 和 `edit_file`。[工作区](./src/workspace/workspace.ts)在当前 Session 实例中保存 `read_file` 读取的完整文件版本。新建文件不覆盖现有目标。编辑要求先读后改，所有[精确替换](./src/workspace/text-edits.ts)唯一匹配且互不重叠，保留支持的编码和未改动区域的换行。已准备的计划持久化工作区及文件身份、版本和预览，审批后可独立校验。重开会话后若要新建编辑计划，缺少有效读取版本时须重新读取，不能使用历史预览替代。
-  - [x] **并发写入保护**　同一 Harness 的多个 Session 共用[文件写入队列](./src/workspace/file-writes.ts)，按规范化目标路径串行写入，不同文件可并行。进入队列后、发布前复核文件版本。发现外部修改时保留原文件，将 `error-text` 交还模型重新读取、规划，并按策略再次审批。中断后只核对目标内容，匹配时由文件工具报告 `already-satisfied`。不锁定外部程序，最终版本检查和重命名之间仍存在竞争窗口。见[文件变更测试](./tests/file-edits.test.ts)。
+  - [x] **并发写入保护**　同一 Harness 的多个 Session 共用[文件写入队列](./src/workspace/file-writes.ts)，按规范化目标路径串行写入，不同文件可并行。文件工具跳过当前进程正在写入的临时文件。进入队列后、发布前复核文件版本。发现外部修改时保留原文件，将 `error-text` 交还模型重新读取、规划，并按策略再次审批。中断后只核对目标内容，匹配时由文件工具报告 `already-satisfied`。不锁定外部程序，最终版本检查和重命名之间仍存在竞争窗口。见[文件变更测试](./tests/file-edits.test.ts)。
 - [x] **9. 命令执行与进程生命周期**　[Shell 工具](./src/tools/shell.ts)仅接受原始 `command`，引导模型优先使用专用文件工具。宿主用 `openWorkspace(root, { shell: { env } })` 配置本机环境，由 Profile 决定权限。审批预览展示项目目录、解释器、超时和完整命令，执行前复核工作区身份、原命令和配置摘要。见[审批与恢复测试](./tests/shell.test.ts)。
   - **执行与范围**　[执行模块](./src/shell/execute.ts)用 Node 原生 `spawn` 每次启动独立非交互进程，沿用 Step 内的 `exclusive`。项目根目录仅是初始目录，命令具有宿主用户的系统权限，不受文件工具的路径限制，也不参与跨 Session 的文件写入队列。宿主应考虑命令和输出会进入历史与模型上下文。
   - **输出与回收**　默认超时 120 秒，[命令执行器](./src/shell/execute.ts)并行收集标准输出和标准错误，命令结束后将两路文本和退出码交给 Harness 统一处理。超时、取消或关闭时[清理进程树](./src/shell/process-tree.ts)，无法确认时如实反馈。在 POSIX 系统上，信号 0 探测遇到 `EPERM` 时只在原有时限内重试，以 `ESRCH` 确认进程组退出。发送终止信号被拒绝或持续无法确认时，保留未确认状态。macOS 已验证 2 秒默认宽限期的可配置性，另做 48 次真实取消测试，确认 96 个进程退出。Linux 和 Windows 未实测。进程自行脱离管理或宿主异常退出时无法保证回收。见[进程测试](./tests/shell-process.test.ts)。

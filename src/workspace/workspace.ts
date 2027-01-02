@@ -1,25 +1,14 @@
-import type { FileHandle } from 'node:fs/promises'
 import type { ShellCommand, ShellOptions } from '../shell/config.ts'
 import type { TextEdit } from './text-edits.ts'
 import { Buffer } from 'node:buffer'
 import { hash } from 'node:crypto'
-import { constants } from 'node:fs'
-import { lstat, open, opendir, realpath, stat } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { lstat, realpath, stat } from 'node:fs/promises'
 import z from 'zod'
 import { resolveShellConfig } from '../shell/config.ts'
 import { FileChangeError, FileUnavailableError, isFileUnavailable } from './errors.ts'
+import { readRegularFile, resolveFilePath, walkFiles } from './file-access.ts'
 import { assertCanCreateFile, createFileWriteQueue, publishFile } from './file-writes.ts'
-import { applyTextEdits, decodeFile, previewLines } from './text-edits.ts'
-
-function allowedName(name: string): boolean {
-  return /^[\p{L}\p{N}_@ -][\p{L}\p{N}_@ .-]*$/u.test(name)
-    && name.toLowerCase() !== 'node_modules'
-}
-
-function allowedFile(name: string): boolean {
-  return name === 'package.json' || /\.(?:[cm]?[jt]sx?|md|txt)$/iu.test(name)
-}
+import { applyTextEdits, decodeFile, previewLines, tryDecodeFile } from './text-edits.ts'
 
 interface WorkspaceContext {
   signal: AbortSignal
@@ -76,6 +65,10 @@ export async function openWorkspace(root: string, options: WorkspaceOptions = {}
 
   const shell = options.shell && resolveShellConfig(options.shell)
 
+  function fingerprint(value: string): string {
+    return hash('sha256', [identity.dev, identity.ino, value].join('\0'))
+  }
+
   async function checkRoot(): Promise<void> {
     const current = await lstat(base, { bigint: true })
     if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino)
@@ -99,108 +92,52 @@ export async function openWorkspace(root: string, options: WorkspaceOptions = {}
 
     // 审批绑定工作区身份、原命令和宿主配置。恢复记录只保存摘要，不保存环境变量。
     const execution = { ...shell, cwd: base, command }
-    const recoveryData = hash('sha256', [
-      identity.dev,
-      identity.ino,
-      JSON.stringify(execution),
-    ].join('\0'))
+    const recoveryData = fingerprint(JSON.stringify(execution))
     return { execution, recoveryData }
   }
 
-  function target(path: string) {
-    const parts = path.replace(/^\.\//u, '').split('/')
-    if (!parts.every(allowedName) || !allowedFile(basename(path)))
-      throw new FileUnavailableError()
-
-    const absolute = join(base, ...parts)
-    const targetId = hash('sha256', [identity.dev, identity.ino, absolute].join('\0'))
-
+  function target(path: string): { absolute: string, targetId: string } {
+    const absolute = resolveFilePath(base, path)
+    const targetId = fingerprint(absolute)
     return { absolute, targetId }
   }
 
-  async function* walk(directory: string, depth: number, signal: AbortSignal): AsyncGenerator<string, void> {
+  async function* files(signal: AbortSignal): AsyncGenerator<string, void> {
     signal.throwIfAborted()
-    if (depth === 0)
-      await checkRoot()
-
-    const absolute = join(base, directory)
-    if (await realpath(absolute) !== absolute)
-      return
-
-    for await (const entry of await opendir(absolute)) {
-      signal.throwIfAborted()
-      if (!allowedName(entry.name))
-        continue
-
-      const path = directory
-        ? `${directory}/${entry.name}`
-        : entry.name
-
-      if (entry.isDirectory() && depth < 8) {
-        yield* walk(path, depth + 1, signal)
-      }
-      else if (entry.isFile() && allowedFile(entry.name)) {
-        const info = await lstat(join(base, path))
-        if (info.isFile() && info.nlink === 1)
-          yield path
-      }
-    }
-  }
-
-  async function openSource(path: string, signal: AbortSignal): Promise<FileHandle> {
-    signal.throwIfAborted()
-    const { absolute } = target(path)
     await checkRoot()
-    if (await realpath(absolute) !== absolute)
-      throw new FileUnavailableError()
-
-    const file = await open(
-      absolute,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    )
-
-    try {
-      const info = await file.stat()
-      if (!info.isFile() || info.nlink !== 1)
-        throw new FileUnavailableError()
-
-      return file
-    }
-    catch (error) {
-      await file.close()
-      throw error
-    }
+    yield* walkFiles(base, signal)
   }
 
-  async function* lines(
-    path: string,
-    signal: AbortSignal,
-  ): AsyncGenerator<{ number: number, text: string }> {
-    await using file = await openSource(path, signal)
-    let number = 0
-    for await (const text of file.readLines({ autoClose: false, signal })) {
-      signal.throwIfAborted()
-      yield { number: ++number, text }
+  async function readSource(absolute: string, signal: AbortSignal): Promise<{ bytes: Buffer, mode: number }> {
+    signal.throwIfAborted()
+    await checkRoot()
+    return readRegularFile(absolute, signal)
+  }
+
+  // 搜索不记录编辑版本，只有 read_file 可以为本次会话建立修改依据。
+  async function* textFiles(signal: AbortSignal): AsyncGenerator<{ path: string, text: string }, void> {
+    for await (const path of files(signal)) {
+      const { bytes } = await readSource(resolveFilePath(base, path), signal)
+      const file = tryDecodeFile(bytes)
+      if (file)
+        yield { path, text: file.text }
     }
   }
 
   async function inspectFile(
-    path: string,
+    absolute: string,
     signal: AbortSignal,
   ): Promise<{ bytes: Buffer, version: string, mode: number }> {
-    await using file = await openSource(path, signal)
-    const bytes = await file.readFile({ signal })
+    const { bytes, mode } = await readSource(absolute, signal)
     const version = hash('sha256', bytes)
-    const mode = (await file.stat()).mode & 0o777
-
-    return { bytes, version, mode }
+    return { bytes, mode, version }
   }
 
   async function readText(path: string, context: WorkspaceContext): Promise<string> {
-    const { targetId } = target(path)
+    const { absolute, targetId } = target(path)
     const readVersions = context.getSessionToolState(createFileReadVersions)
     readVersions.delete(targetId)
-    const { bytes, version } = await inspectFile(path, context.signal)
+    const { bytes, version } = await inspectFile(absolute, context.signal)
     const { text } = decodeFile(bytes)
     context.signal.throwIfAborted()
     readVersions.set(targetId, version)
@@ -232,13 +169,13 @@ export async function openWorkspace(root: string, options: WorkspaceOptions = {}
     context: WorkspaceContext,
   ): Promise<FilePlan<EditPlan>> {
     const { path, edits } = input
-    const { targetId } = target(path)
+    const { absolute, targetId } = target(path)
     const readVersions = context.getSessionToolState(createFileReadVersions)
     const sourceVersion = readVersions.get(targetId)
     if (!sourceVersion)
       throw new FileChangeError('请先调用 read_file 读取需要编辑的文件。')
 
-    const source = await inspectFile(path, context.signal)
+    const source = await inspectFile(absolute, context.signal)
     if (source.version !== sourceVersion) {
       readVersions.delete(targetId)
       throw new FileChangeError(versionConflictMessage)
@@ -306,7 +243,7 @@ export async function openWorkspace(root: string, options: WorkspaceOptions = {}
     const { signal } = context
     const { absolute, plan } = verifyTarget(path, editPlan.safeParse(recoveryData))
     await queueWrite(absolute, plan.targetId, context, async () => {
-      const source = await inspectFile(path, signal)
+      const source = await inspectFile(absolute, signal)
       if (plan.sourceVersion !== source.version)
         throw new FileChangeError(versionConflictMessage)
 
@@ -319,7 +256,7 @@ export async function openWorkspace(root: string, options: WorkspaceOptions = {}
         mode: source.mode,
 
         async checkVersion() {
-          if ((await inspectFile(path, signal)).version !== plan.sourceVersion)
+          if ((await inspectFile(absolute, signal)).version !== plan.sourceVersion)
             throw new FileChangeError(versionConflictMessage)
         },
       })
@@ -331,8 +268,8 @@ export async function openWorkspace(root: string, options: WorkspaceOptions = {}
     signal: AbortSignal,
     parsed: z.ZodSafeParseResult<CreatePlan | EditPlan>,
   ): Promise<boolean> {
-    const { plan } = verifyTarget(path, parsed)
-    const current = await inspectFile(path, signal)
+    const { absolute, plan } = verifyTarget(path, parsed)
+    const current = await inspectFile(absolute, signal)
 
     return current.version === plan.targetVersion
   }
@@ -354,9 +291,11 @@ export async function openWorkspace(root: string, options: WorkspaceOptions = {}
   }
 
   return {
+    id: fingerprint(base),
+    root: base,
     prepareShell,
-    files: (signal: AbortSignal) => walk('', 0, signal),
-    lines,
+    files,
+    textFiles,
     readText,
     prepareCreate,
     prepareEdit,
@@ -367,4 +306,4 @@ export async function openWorkspace(root: string, options: WorkspaceOptions = {}
   }
 }
 
-export type ProjectWorkspace = Awaited<ReturnType<typeof openWorkspace>>
+export type Workspace = Awaited<ReturnType<typeof openWorkspace>>

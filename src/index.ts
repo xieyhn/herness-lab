@@ -15,7 +15,7 @@ import { openWorkspace } from './workspace/workspace.ts'
 const command = 'node check.cjs'
 const diagnosis = 'PAYMENT_GATEWAY_TIMEOUT'
 const script = [
-  'const passed = "PASS ✅ 订单明细校验通过\\n".repeat(1500)',
+  'const passed = "PASS ✅ 支付明细校验通过\\n".repeat(1500)',
   'console.log(passed)',
   'console.log("FAIL payment.test.ts")',
   'console.log("等待支付服务返回结果，连接建立后仍未收到响应，已达到本次测试限定的最长等待时间。")',
@@ -70,7 +70,7 @@ async function main(): Promise<void> {
     async resolveProfile(profileId: string) {
       assert.equal(profileId, 'demo')
       return {
-        resource: workspace,
+        workspace,
         defaultModel: flash,
         instructions,
         tools: { shell: 'ask' },

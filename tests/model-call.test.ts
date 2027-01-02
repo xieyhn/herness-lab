@@ -8,6 +8,7 @@ import * as localTools from '../src/agent/tools.ts'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { scriptedModel } from './model.ts'
+import { emptyWorkspace } from './test-workspace.ts'
 
 function open(db: DatabaseSync, model: MockLanguageModelV4) {
   const harness = createHarness({
@@ -19,7 +20,7 @@ function open(db: DatabaseSync, model: MockLanguageModelV4) {
         instructions: '测试模型调用',
         defaultModel: model,
         tools: {},
-        resource: {},
+        workspace: await emptyWorkspace,
       }
     },
   })
@@ -96,7 +97,7 @@ it('本地调用之间含 SDK 参数错误时，当前请求、历史和分支�
         instructions: '测试混合结果',
         defaultModel: model,
         tools: { lookup: 'allow' },
-        resource: {},
+        workspace: await emptyWorkspace,
       }
     },
   })

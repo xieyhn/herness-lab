@@ -1,6 +1,6 @@
 import type { ToolApprovalPause, ToolInterruptionPause } from '../src/agent/pauses.ts'
 import type { ToolCallReconciliationOutcome } from '../src/agent/reconciliation.ts'
-import type { ToolContext, ToolOutput, ToolPreparation } from '../src/agent/tool-catalog.ts'
+import type { ToolOutput, ToolPreparation } from '../src/agent/tool-catalog.ts'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs'
@@ -18,6 +18,7 @@ import { fileTools } from '../src/tools/files.ts'
 import { openWorkspace } from '../src/workspace/workspace.ts'
 import { batchModel, scriptedModel, toolModel } from './model.ts'
 import { getPause } from './pause.ts'
+import { emptyWorkspace } from './test-workspace.ts'
 
 it.each(['create_file', 'edit_file'])('%s 在文件发布后进程退出，跨两次重启核对再继续，不再写入', async (toolName) => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'resume-file-'))
@@ -41,11 +42,11 @@ it.each(['create_file', 'edit_file'])('%s 在文件发布后进程退出，跨�
   expect(readFileSync(path, 'utf8')).toBe(expected)
 
   const file = join(root.path, 'history.sqlite')
-  const resource = await openWorkspace(base)
-  const create = vi.spyOn(resource, 'applyCreate')
-  const edit = vi.spyOn(resource, 'applyEdit')
-  const checkCreate = vi.spyOn(resource, 'matchesCreate')
-  const checkEdit = vi.spyOn(resource, 'matchesEdit')
+  const workspace = await openWorkspace(base)
+  const create = vi.spyOn(workspace, 'applyCreate')
+  const edit = vi.spyOn(workspace, 'applyEdit')
+  const checkCreate = vi.spyOn(workspace, 'matchesCreate')
+  const checkEdit = vi.spyOn(workspace, 'matchesEdit')
   const model = scriptedModel(() => [])
 
   function reopen(db: DatabaseSync) {
@@ -57,7 +58,7 @@ it.each(['create_file', 'edit_file'])('%s 在文件发布后进程退出，跨�
       async resolveProfile() {
         return {
           defaultModel: model,
-          resource,
+          workspace,
           instructions: '测试',
           tools: {
             read_file: 'allow',
@@ -194,8 +195,8 @@ function service(executionMode: 'parallel' | 'exclusive' = 'parallel') {
     }),
     execute,
 
-    async reconcile({ n }, { resource }: ToolContext<typeof lookup>) {
-      return resource(n)
+    reconcile({ n }) {
+      return lookup(n)
     },
   })
   const settings: { policy: 'allow' | 'ask' | 'deny' } = { policy: 'allow' }
@@ -208,7 +209,7 @@ function service(executionMode: 'parallel' | 'exclusive' = 'parallel') {
         submit: settings.policy,
         review: 'ask' as const,
       },
-      resource: lookup,
+      workspace: await emptyWorkspace,
     }))
     const harness = createHarness({
       sessionCatalog: createSqliteSessionCatalog(db),
@@ -977,7 +978,7 @@ it('宿主在准备时生成操作 ID，审批重开和中断核对均读取首�
           defaultModel: model,
           instructions: '测试',
           tools: { submit: 'ask' },
-          resource: null,
+          workspace: await emptyWorkspace,
         }
       },
     })
@@ -1074,7 +1075,7 @@ it.each([
           defaultModel: model,
           instructions: '读取',
           tools: { read: 'allow' },
-          resource: null,
+          workspace: await emptyWorkspace,
         }
       },
     })

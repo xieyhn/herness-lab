@@ -51,12 +51,12 @@ function shellProject(root: string, db: DatabaseSync, commands: string[]) {
       models: [model],
       tools: { ...fileTools, shell },
       async resolveProfile() {
-        const resource = await openWorkspace(project, {
+        const workspace = await openWorkspace(project, {
           shell: { env },
         })
 
         return {
-          resource,
+          workspace,
           defaultModel: model,
           instructions: '检查当前项目',
           tools: {

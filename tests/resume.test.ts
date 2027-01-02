@@ -1,6 +1,7 @@
 import type { PauseRef } from '../src/agent/pauses.ts'
-import type { ToolContext, ToolInputs } from '../src/agent/tool-catalog.ts'
+import type { ToolInputs } from '../src/agent/tool-catalog.ts'
 import type { Profile } from '../src/harness.ts'
+import type { Workspace } from '../src/workspace/workspace.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtempDisposableSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,8 +15,10 @@ import { IncompleteTurnError, TurnConflictError } from '../src/agent/store.ts'
 import { defineTool } from '../src/agent/tool-catalog.ts'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
+import { openWorkspace } from '../src/workspace/workspace.ts'
 import { batchModel, scriptedModel, toolModel } from './model.ts'
 import { getPause } from './pause.ts'
+import { emptyWorkspace } from './test-workspace.ts'
 
 function query(n: number, toolName = 'lookup') {
   return {
@@ -24,27 +27,31 @@ function query(n: number, toolName = 'lookup') {
   }
 }
 
-function setup(model = toolModel('lookup', { n: 0 })) {
+async function setup(model = toolModel('lookup', { n: 0 })) {
   const parse = vi.fn((n: number) => n + 1)
-  const executed: string[] = []
+  const executed: number[] = []
+  const workspaces: Workspace[] = []
   const tool = defineTool({
     hasSideEffects: false,
     description: '查询编号',
     inputSchema: z.strictObject({
       n: z.number().transform(parse),
     }),
-    async execute({ n }, { resource }: ToolContext<string>) {
-      const value = `${resource}-${n}`
-      executed.push(value)
-      return { type: 'text', value }
+    async execute({ n }, { workspace }) {
+      executed.push(n)
+      workspaces.push(workspace)
+      return {
+        type: 'text',
+        value: String(n),
+      }
     },
   })
   const tools = { lookup: tool, removed: tool, added: tool }
   const alternate = new MockLanguageModelV4({ modelId: 'alternate' })
-  const profile: Profile<ToolInputs<typeof tools>, string> = {
+  const profile: Profile<ToolInputs<typeof tools>> = {
     instructions: '原指令',
     defaultModel: model,
-    resource: '原资源',
+    workspace: await emptyWorkspace,
     tools: { lookup: 'ask' },
   }
 
@@ -63,6 +70,7 @@ function setup(model = toolModel('lookup', { n: 0 })) {
     model,
     alternate,
     executed,
+    workspaces,
     parse,
     profile,
     open,
@@ -96,7 +104,7 @@ async function decide(
 
 it('等待审批和已答复的暂停在启动时立即可查，工具只在宿主继续后执行', async () => {
   using db = new DatabaseSync(':memory:')
-  const { open, executed, model } = setup()
+  const { open, executed, model } = await setup()
   const first = open(db)
   const session = await first.createSession({ profileId: 'demo' })
   const turn = await session.runTurn('查询')
@@ -132,7 +140,7 @@ it('等待审批和已答复的暂停在启动时立即可查，工具只在宿�
   const resumed = await ready.resumeSession(turn.pause)
 
   expect(resumed.status).toBe('finished')
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
   expect(await ready.getSessionState(session.id)).toEqual({ status: 'idle' })
   expect((await ready.listSessions())[0]?.state).toEqual({ status: 'idle' })
 })
@@ -150,7 +158,7 @@ it('重开分支后沿用原模型、指令、步数和历史，补充及工具�
     ],
   ]
   const model = scriptedModel(() => requests.shift() ?? [])
-  const { open, profile, alternate, executed, parse } = setup(model)
+  const { open, profile, alternate, executed, workspaces, parse } = await setup(model)
 
   async function firstRun() {
     using db = new DatabaseSync(file)
@@ -188,7 +196,8 @@ it('重开分支后沿用原模型、指令、步数和历史，补充及工具�
   const pauseRef = await firstRun()
   profile.defaultModel = alternate
   profile.additionalModels = [model]
-  profile.resource = '最新资源'
+  const firstWorkspace = profile.workspace
+  profile.workspace = await openWorkspace(firstWorkspace.root)
   profile.instructions = '新指令'
   profile.tools = { lookup: 'ask', added: 'allow' }
 
@@ -218,7 +227,9 @@ it('重开分支后沿用原模型、指令、步数和历史，补充及工具�
   })
   expect(turn).not.toHaveProperty('toolPolicies')
   expect(turn.steps).toHaveLength(3)
-  expect(executed).toEqual(['原资源-1', '最新资源-2'])
+  expect(executed).toEqual([1, 2])
+  expect(workspaces[0]).toBe(firstWorkspace)
+  expect(workspaces[1]).toBe(profile.workspace)
   expect(parse).toHaveBeenCalledTimes(2)
   expect(alternate.doStreamCalls).toHaveLength(0)
   expect(model.doStreamCalls).toHaveLength(4)
@@ -230,7 +241,7 @@ it('重开分支后沿用原模型、指令、步数和历史，补充及工具�
     content: [
       {
         toolCallId: 'call-2',
-        output: { type: 'text', value: '最新资源-2' },
+        output: { type: 'text', value: '2' },
       },
     ],
   })
@@ -269,7 +280,7 @@ it('同一步先重试模型再恢复审批，保留原补充且只执行一次�
         ]
       : []
   })
-  const { open, executed } = setup(model)
+  const { open, executed } = await setup(model)
   const first = open(db)
   const session = await first.createSession({ profileId: 'demo' })
 
@@ -308,7 +319,7 @@ it('同一步先重试模型再恢复审批，保留原补充且只执行一次�
 
   const turn = await next.resumeSession(ref)
   expect(turn).toMatchObject({ status: 'finished', reason: 'stop' })
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
   expect(model.doStreamCalls).toHaveLength(4)
 
   const last = model.doStreamCalls[3]?.prompt
@@ -347,7 +358,7 @@ it('恢复时只为新增审批要求再次暂停，原拒绝、撤权和移除�
     query(5, 'removed'),
     query(6),
   ]
-  const { open, profile, executed, model } = setup(batchModel(calls))
+  const { open, profile, executed, model } = await setup(batchModel(calls))
   using db = new DatabaseSync(':memory:')
   await using h = open(db)
   profile.tools.removed = 'ask'
@@ -383,7 +394,7 @@ it('恢复时只为新增审批要求再次暂停，原拒绝、撤权和移除�
 
   const fresh = await decide(h, session.id)
   expect(await h.resumeSession(fresh)).toMatchObject({ status: 'finished', reason: 'stop' })
-  expect(executed).toEqual(['原资源-1', '原资源-2', '原资源-7'])
+  expect(executed).toEqual([1, 2, 7])
 
   const [saved] = await h.getTurns(session.id)
   expect(saved?.steps[0]?.localCalls.map(c => c.outcome)).toEqual([
@@ -421,7 +432,7 @@ async function approveQuery(h: ReturnType<typeof createHarness>) {
 
 it('重开后同名工具改为有副作用，原只读审批不能用于执行新工具', async () => {
   using db = new DatabaseSync(':memory:')
-  const { open, model } = setup()
+  const { open, model } = await setup()
 
   async function approveRead() {
     await using previous = open(db)
@@ -451,7 +462,7 @@ it('重开后同名工具改为有副作用，原只读审批不能用于执行�
     resolveProfile: async () => ({
       defaultModel: model,
       instructions: '查询并修改',
-      resource: {},
+      workspace: await emptyWorkspace,
       tools: { lookup: 'ask' },
     }),
   })
@@ -479,7 +490,7 @@ it('重开后同名工具改为有副作用，原只读审批不能用于执行�
 })
 
 it('并发重开时，错误暂停引用和普通打开各自失败，有效恢复只执行一次', async () => {
-  const { open, executed, model } = setup()
+  const { open, executed, model } = await setup()
   using db = new DatabaseSync(':memory:')
   await using h = open(db)
   const { session, ref } = await approveQuery(h)
@@ -498,13 +509,13 @@ it('并发重开时，错误暂停引用和普通打开各自失败，有效恢�
     expect(valid).resolves.toMatchObject({ status: 'finished' }),
     expect(duplicate).rejects.toBeInstanceOf(TurnConflictError),
   ])
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
   expect(model.doStreamCalls).toHaveLength(2)
   expect(await h.getTurns(session.id)).toHaveLength(1)
 })
 
 it('暂停时打开失败不影响同时提交的恢复', async () => {
-  const { open, executed } = setup()
+  const { open, executed } = await setup()
   using db = new DatabaseSync(':memory:')
   await using h = open(db)
   const { session, ref } = await approveQuery(h)
@@ -516,11 +527,11 @@ it('暂停时打开失败不影响同时提交的恢复', async () => {
     expect(ordinary).rejects.toBeInstanceOf(IncompleteTurnError),
     expect(resume).resolves.toMatchObject({ status: 'finished' }),
   ])
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
 })
 
 it('轮次取消后，过期的恢复请求不阻止同一会话的并发打开', async () => {
-  const { open, executed } = setup()
+  const { open, executed } = await setup()
   using db = new DatabaseSync(':memory:')
   await using h = open(db)
   const { session, ref } = await approveQuery(h)
@@ -542,7 +553,7 @@ it('轮次取消后，过期的恢复请求不阻止同一会话的并发打开'
 })
 
 it('已打开会话按提交顺序先恢复，再执行紧随其后的提问', async () => {
-  const { open, executed, model } = setup()
+  const { open, executed, model } = await setup()
   using db = new DatabaseSync(':memory:')
   await using h = open(db)
   const { session, ref } = await approveQuery(h)
@@ -557,12 +568,12 @@ it('已打开会话按提交顺序先恢复，再执行紧随其后的提问', a
   assert.ok(saved)
   expect(next.pause.turnId).not.toBe(saved.id)
   expect(next.pause.pauseId).not.toBe(ref.pauseId)
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
   expect(model.doStreamCalls).toHaveLength(3)
 })
 
 it('回收已打开的会话时等待先提交的恢复完成，回收期间的打开共用新实例', async () => {
-  const { open, executed } = setup()
+  const { open, executed } = await setup()
   using db = new DatabaseSync(':memory:')
   await using h = open(db)
   const { session, ref } = await approveQuery(h)
@@ -576,13 +587,13 @@ it('回收已打开的会话时等待先提交的恢复完成，回收期间的�
   expect(resumed.status).toBe('finished')
   expect(first).toBe(second)
   expect(first).not.toBe(session)
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
   expect(await h.getTurns(session.id)).toHaveLength(1)
 })
 
 it('同一会话同时收到两次继续，过期请求不能重复执行工具和后续模型请求', async () => {
   using db = new DatabaseSync(':memory:')
-  const { open, executed, model } = setup()
+  const { open, executed, model } = await setup()
   await using h = open(db)
   const { ref } = await approveQuery(h)
 
@@ -591,14 +602,14 @@ it('同一会话同时收到两次继续，过期请求不能重复执行工具�
     expect(h.resumeSession(ref)).rejects.toBeInstanceOf(TurnConflictError),
   ])
 
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
   expect(model.doStreamCalls).toHaveLength(2)
   expect(await h.getTurns(ref.sessionId)).toHaveLength(1)
 })
 
 it('同一次审批并发答复，继续与取消竞争时只保留一个审批决定和一个终态', async () => {
   using db = new DatabaseSync(':memory:')
-  const { open, executed } = setup()
+  const { open, executed } = await setup()
   await using h = open(db)
   const session = await h.createSession({ profileId: 'demo' })
   await session.runTurn('并发处理')
@@ -652,7 +663,7 @@ it('同一次审批并发答复，继续与取消竞争时只保留一个审批�
 })
 
 it('同一轮再次审批会创建独立暂停，旧引用不能答复、取消或恢复，达到原步数上限时停止', async () => {
-  const { open, executed, model } = setup(scriptedModel(() => [
+  const { open, executed, model } = await setup(scriptedModel(() => [
     query(0),
   ]))
   using db = new DatabaseSync(':memory:')
@@ -702,7 +713,7 @@ it('同一轮再次审批会创建独立暂停，旧引用不能答复、取消�
 
 it('模型在拒绝后用新调用 ID 再次提出相同请求，第二次调用独立审批', async () => {
   using db = new DatabaseSync(':memory:')
-  const { open, executed, model } = setup(scriptedModel(() => [
+  const { open, executed, model } = await setup(scriptedModel(() => [
     query(0),
   ]))
   await using h = open(db, 2)
@@ -737,12 +748,12 @@ it('模型在拒绝后用新调用 ID 再次提出相同请求，第二次调用
   const approved = await decide(h, session.id)
   const turn = await h.resumeSession(approved)
   expect(turn).toMatchObject({ status: 'finished', reason: 'step-limit' })
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
   expect(model.doStreamCalls).toHaveLength(2)
 })
 
 it('恢复前已取消或原模型被禁用，保留暂停供后续处理', async () => {
-  const { open, profile, model, alternate, executed } = setup()
+  const { open, profile, model, alternate, executed } = await setup()
   using db = new DatabaseSync(':memory:')
   await using h = open(db)
   const session = await h.createSession({ profileId: 'demo' })
@@ -758,11 +769,11 @@ it('恢复前已取消或原模型被禁用，保留暂停供后续处理', asyn
   expect(model.doStreamCalls).toHaveLength(1)
   profile.defaultModel = model
   expect(await h.resumeSession(pauseRef)).toMatchObject({ status: 'finished', reason: 'stop' })
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
 })
 
 it('复核过程中取消轮次，旧的恢复请求不能接手', async () => {
-  const { open, profile, executed, model } = setup()
+  const { open, profile, executed, model } = await setup()
   using db = new DatabaseSync(':memory:')
   await using h = open(db)
   const session = await h.createSession({ profileId: 'demo' })
@@ -787,7 +798,7 @@ it('复核过程中取消轮次，旧的恢复请求不能接手', async () => {
 })
 
 it('接手时保存拒绝结果失败可重试，此前没有启动任何工具', async () => {
-  const { open, profile, executed, model } = setup(batchModel([
+  const { open, profile, executed, model } = await setup(batchModel([
     query(0),
     query(1),
   ]))
@@ -810,7 +821,7 @@ it('接手时保存拒绝结果失败可重试，此前没有启动任何工具'
 
   db.exec('DROP TRIGGER fail_skip')
   expect(await h.resumeSession(pauseRef)).toMatchObject({ status: 'finished', reason: 'stop' })
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
   expect(model.doStreamCalls).toHaveLength(2)
 })
 
@@ -824,7 +835,7 @@ it('恢复后的新调用仍受原固定权限限制，不能沿用上一次审�
       query(2),
     ],
   ]
-  const { open, profile, executed } = setup(scriptedModel(() => batches.shift() ?? []))
+  const { open, profile, executed } = await setup(scriptedModel(() => batches.shift() ?? []))
   using db = new DatabaseSync(':memory:')
   await using h = open(db)
   profile.tools.removed = 'deny'
@@ -839,14 +850,14 @@ it('恢复后的新调用仍受原固定权限限制，不能沿用上一次审�
   assert.ok(details?.reason === 'tool-approval')
   expect(details.calls.map(c => c.permission)).toEqual(['deny', 'ask'])
   expect(details.calls[1]?.approvalRequest?.decision).toBeNull()
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
   const second = await decide(h, session.id)
   expect(await h.resumeSession(second)).toMatchObject({ status: 'finished', reason: 'stop' })
-  expect(executed).toEqual(['原资源-1', '原资源-3'])
+  expect(executed).toEqual([1, 3])
 })
 
 it('复核函数修改参数副本不影响执行，接手后收到取消则跳过所有未启动工具', async () => {
-  const { open, profile, executed } = setup()
+  const { open, profile, executed } = await setup()
   using db = new DatabaseSync(':memory:')
   await using h = open(db)
   const session = await h.createSession({ profileId: 'demo' })
@@ -856,7 +867,7 @@ it('复核函数修改参数副本不影响执行，接手后收到取消则跳�
     return 'ask'
   }
   await h.resumeSession(await decide(h, session.id))
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
   await session.runTurn('接手时取消')
   const next = await decide(h, session.id)
   const controller = new AbortController()
@@ -871,6 +882,6 @@ it('复核函数修改参数副本不影响执行，接手后收到取消则跳�
   `)
   const aborted = await h.resumeSession(next, { signal: controller.signal })
   expect(aborted).toMatchObject({ status: 'finished', reason: 'aborted' })
-  expect(executed).toEqual(['原资源-1'])
+  expect(executed).toEqual([1])
   expect((await h.getTurns(session.id))[1]?.steps[0]?.localCalls[0]?.outcome).toBe('skipped')
 })

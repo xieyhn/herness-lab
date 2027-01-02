@@ -1,5 +1,6 @@
 import type { ToolResultPart } from 'ai'
 import type z from 'zod'
+import type { Workspace } from '../workspace/workspace.ts'
 import type { BoundOutputQuery } from './output-queries.ts'
 import type { ToolCallReconciliationOutcome } from './reconciliation.ts'
 import type { TurnSnapshot } from './store.ts'
@@ -41,12 +42,12 @@ export interface ToolSessionContext extends SessionContext {
   toolOutputs: ToolOutputReader
 }
 
-export interface ToolContext<Resource> extends SessionContext {
-  resource: Resource
+export interface ToolContext extends SessionContext {
+  workspace: Workspace
   getHarnessToolState: ReturnType<typeof createToolStateStore>
 }
 
-interface ToolBindings<Resource> extends ToolContext<Resource> {
+interface ToolBindings extends ToolContext {
   toolOutputs: ToolOutputReader
   maxToolOutputChars: number
 }
@@ -81,29 +82,29 @@ export type ToolInputs<Tools extends Record<string, { inputSchema: z.core.$ZodTy
   [K in keyof Tools]: z.output<Tools[K]['inputSchema']>
 }
 
-interface ToolWithoutSideEffects<Input, Resource> {
+interface ToolWithoutSideEffects<Input> {
   hasSideEffects: false
   executionMode?: ToolExecutionMode
-  execute: (input: Input, context: ToolContext<Resource>) => Promise<ToolOutput>
+  execute: (input: Input, context: ToolContext) => Promise<ToolOutput>
 }
 
-interface ToolWithSideEffects<Input, Resource> {
+interface ToolWithSideEffects<Input> {
   hasSideEffects: true
   executionMode?: ToolExecutionMode
 
   // 准备阶段仅校验和生成可持久化的核对依据，不能提前提交业务变更。
-  prepare?: (input: Input, context: ToolContext<Resource>) => Promise<ToolPreparation>
+  prepare?: (input: Input, context: ToolContext) => Promise<ToolPreparation>
 
   execute: (
     input: Input,
-    context: ToolContext<Resource>,
+    context: ToolContext,
     recoveryData?: RecoveryData,
   ) => Promise<ToolOutput>
 
   // 核对只读且可重复。省略时，中断后将无法确认的结果记为 unresolved，不重放变更。
   reconcile?: (
     input: Input,
-    context: ToolContext<Resource>,
+    context: ToolContext,
     recoveryData?: RecoveryData,
   ) => Promise<ToolCallReconciliationOutcome>
 }
@@ -113,38 +114,38 @@ interface Declaration<Schema> {
   inputSchema: Schema
 }
 
-type ToolDefinition<Input, Resource> = ToolDeclaration<Input> & (
-  ToolWithoutSideEffects<Input, Resource> | ToolWithSideEffects<Input, Resource>
+type ToolDefinition<Input> = ToolDeclaration<Input> & (
+  ToolWithoutSideEffects<Input> | ToolWithSideEffects<Input>
 )
 
-export function defineTool<S extends z.core.$ZodType, R>(
-  tool: Declaration<S> & ToolWithoutSideEffects<z.output<S>, R>,
-): Declaration<S> & ToolWithoutSideEffects<z.output<S>, R>
-export function defineTool<S extends z.core.$ZodType, R>(
-  tool: Declaration<S> & ToolWithSideEffects<z.output<S>, R>,
-): Declaration<S> & ToolWithSideEffects<z.output<S>, R>
-export function defineTool<S extends z.core.$ZodType, R>(
+export function defineTool<S extends z.core.$ZodType>(
+  tool: Declaration<S> & ToolWithoutSideEffects<z.output<S>>,
+): Declaration<S> & ToolWithoutSideEffects<z.output<S>>
+export function defineTool<S extends z.core.$ZodType>(
+  tool: Declaration<S> & ToolWithSideEffects<z.output<S>>,
+): Declaration<S> & ToolWithSideEffects<z.output<S>>
+export function defineTool<S extends z.core.$ZodType>(
   tool: Declaration<S> & (
-    ToolWithoutSideEffects<z.output<S>, R> | ToolWithSideEffects<z.output<S>, R>
+    ToolWithoutSideEffects<z.output<S>> | ToolWithSideEffects<z.output<S>>
   ),
 ) {
   return tool
 }
 
-export type ToolDefinitions<Inputs, Resource> = {
-  [Name in keyof Inputs]: ToolDefinition<Inputs[Name], Resource>
+export type ToolDefinitions<Inputs> = {
+  [Name in keyof Inputs]: ToolDefinition<Inputs[Name]>
 }
 
 export type GetTool = (name: string) => BoundTool | undefined
 
-export function createToolCatalog<Inputs extends Record<string, unknown>, Resource>(
-  tools: ToolDefinitions<Inputs, Resource>,
+export function createToolCatalog<Inputs extends Record<string, unknown>>(
+  tools: ToolDefinitions<Inputs>,
 ) {
   const registered: {
     [Name in keyof Inputs]: {
       executionMode: ToolExecutionMode
       declaration: ToolDeclaration<Inputs[Name]>
-      definition: ToolDefinition<Inputs[Name], Resource>
+      definition: ToolDefinition<Inputs[Name]>
     }
   } = Object.create(null)
 
@@ -162,7 +163,7 @@ export function createToolCatalog<Inputs extends Record<string, unknown>, Resour
     }
   }
 
-  type Policies = ToolPolicies<Inputs, Resource>
+  type Policies = ToolPolicies<Inputs>
 
   function resolveHostPolicies(policies: Policies): Policies {
     const rules: Policies = Object.create(null)
@@ -181,7 +182,7 @@ export function createToolCatalog<Inputs extends Record<string, unknown>, Resour
 
   function selectTools(
     policies: Policies,
-    bindings: ToolBindings<Resource>,
+    bindings: ToolBindings,
     original?: TurnSnapshot['toolPolicies'],
   ) {
     // 宿主工具和权限回调只接收业务上下文。

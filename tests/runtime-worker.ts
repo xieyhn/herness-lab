@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { RuntimeInUseError } from '../src/agent/store.ts'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
+import { openWorkspace } from '../src/workspace/workspace.ts'
 import { scriptedModel } from './model.ts'
 
 export const workerExit = {
@@ -33,7 +35,7 @@ async function main(): Promise<void> {
         instructions: '测试',
         defaultModel: model,
         tools: {},
-        resource: null,
+        workspace: await openWorkspace(dirname(file)),
       }
     },
   })

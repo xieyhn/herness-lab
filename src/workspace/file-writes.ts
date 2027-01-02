@@ -7,15 +7,39 @@ import { FileChangeError, FileUnavailableError } from './errors.ts'
 
 const fileExistsMessage = '目标文件已存在，本次未覆盖。请先调用 read_file 读取文件。'
 
+function fileKey(absolute: string): string {
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? absolute.normalize().toLowerCase()
+    : absolute
+}
+
+// 同一进程中不同工作区实例都可能在发布期间枚举目录。只标记正在写入的临时文件。
+const stagedFiles = new Set<string>()
+
+function reserveStagingPath(parent: string) {
+  const path = join(parent, `.harness-${randomUUID()}`)
+  const key = fileKey(path)
+  stagedFiles.add(key)
+
+  return {
+    path,
+    [Symbol.dispose]() {
+      stagedFiles.delete(key)
+    },
+  }
+}
+
+export function isStagedFile(absolute: string): boolean {
+  return stagedFiles.has(fileKey(absolute))
+}
+
 type FileWriteQueue = (absolute: string, write: () => Promise<void>) => Promise<void>
 
 export function createFileWriteQueue(): FileWriteQueue {
   const queues = new Map<string, PQueue>()
 
   return (absolute, write) => {
-    const key = process.platform === 'darwin' || process.platform === 'win32'
-      ? absolute.normalize().toLowerCase()
-      : absolute
+    const key = fileKey(absolute)
 
     let queue = queues.get(key)
     if (!queue) {
@@ -73,7 +97,8 @@ export async function publishFile(
   const parent = dirname(absolute)
   await assertCanonicalDirectory(parent)
 
-  const temporary = join(parent, `.harness-${randomUUID()}`)
+  using staging = reserveStagingPath(parent)
+  const temporary = staging.path
   const file = await open(temporary, 'wx', 0o600)
   let renamed = false
 

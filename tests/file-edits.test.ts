@@ -1,5 +1,5 @@
 import type { ToolContext, ToolInputs } from '../src/agent/tool-catalog.ts'
-import type { ProjectWorkspace } from '../src/workspace/workspace.ts'
+import type { Workspace } from '../src/workspace/workspace.ts'
 import { Buffer } from 'node:buffer'
 import { once } from 'node:events'
 import {
@@ -16,27 +16,25 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { assert, expect, it, vi } from 'vitest'
 import { createToolCatalog, createToolStateStore } from '../src/agent/tool-catalog.ts'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { fileTools } from '../src/tools/files.ts'
-import { createFileWriteQueue } from '../src/workspace/file-writes.ts'
+import { createFileWriteQueue, publishFile } from '../src/workspace/file-writes.ts'
 import { openWorkspace } from '../src/workspace/workspace.ts'
 import { scriptedModel, toolModel } from './model.ts'
 import { getPause } from './pause.ts'
-
-type Context = ToolContext<ProjectWorkspace>
 
 async function context(
   root: string,
   sessionId = 'first',
   getHarnessToolState = createToolStateStore(),
-): Promise<Context> {
+): Promise<ToolContext> {
   return {
-    resource: await openWorkspace(root),
+    workspace: await openWorkspace(root),
     sessionId,
     profileId: 'workspace',
     getSessionToolState: createToolStateStore(),
@@ -56,7 +54,7 @@ function change(oldText: string, newText: string, path = 'a.ts') {
   }
 }
 
-async function plan(input: ReturnType<typeof change>, ctx: Context) {
+async function plan(input: ReturnType<typeof change>, ctx: ToolContext) {
   assert.ok(edit.prepare)
   const outcome = await edit.prepare(input, ctx)
   assert.ok(outcome.status === 'prepared')
@@ -104,10 +102,37 @@ it('创建只发布完整的新文件，已有目标拒绝覆盖，核对不会�
   expect(readdirSync(root.path)).toEqual([])
 })
 
+it('发布期间只枚举已提交的内容，保留用户自己创建的同前缀文件', async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'staging-'))
+  const ctx = await context(root.path)
+  const file = join(ctx.workspace.root, 'notes')
+  writeFileSync(file, 'before')
+  writeFileSync(join(root.path, '.harness-notes'), 'user file')
+
+  await publishFile(file, Buffer.from('after'), ctx.signal, {
+    type: 'replace',
+    mode: 0o600,
+    async checkVersion() {
+      const files: string[] = []
+      for await (const path of ctx.workspace.files(ctx.signal))
+        files.push(path)
+      expect(files.sort()).toEqual(['.harness-notes', 'notes'])
+      const matches = await fileTools.search_text.execute({ query: 'after' }, ctx)
+      expect(matches).toMatchObject({
+        value: { count: 0 },
+      })
+    },
+  })
+
+  expect(await fileTools.search_text.execute({ query: 'after' }, ctx)).toMatchObject({
+    value: { count: 1, text: 'notes:1: after' },
+  })
+})
+
 it('同一文件和目标版本下，创建和编辑不能互用执行或核对依据', async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'file-plans-'))
   const ctx = await context(root.path)
-  const catalog = createToolCatalog<ToolInputs<typeof fileTools>, ProjectWorkspace>(fileTools)
+  const catalog = createToolCatalog<ToolInputs<typeof fileTools>>(fileTools)
   const { getTool } = catalog.selectTools({
     read_file: 'allow',
     create_file: 'allow',
@@ -154,6 +179,36 @@ it('同一文件和目标版本下，创建和编辑不能互用执行或核对�
   expect(readdirSync(root.path)).toEqual([])
 })
 
+it.each([
+  '.env',
+  '.git/config',
+  'node_modules/tools/run.py',
+  'pages/(admin)/[id].vue',
+  'Dockerfile',
+])(
+  '工作区内的 %s 可以创建、读取、编辑和核对',
+  async (path) => {
+    using root = mkdtempDisposableSync(join(tmpdir(), 'names-'))
+    const file = join(root.path, path)
+    mkdirSync(dirname(file), { recursive: true })
+    const ctx = await context(root.path)
+    const input = { path, content: 'before' }
+    assert.ok(create.prepare && create.reconcile && edit.reconcile)
+    const creation = await create.prepare(input, ctx)
+    assert.ok(creation.status === 'prepared')
+
+    await create.execute(input, ctx, creation.recoveryData)
+    expect((await create.reconcile(input, ctx, creation.recoveryData)).status).toBe('resolved')
+    await read.execute({ path }, ctx)
+
+    const update = change('before', 'after', path)
+    const { recoveryData } = await plan(update, ctx)
+    await edit.execute(update, ctx, recoveryData)
+    expect((await edit.reconcile(update, ctx, recoveryData)).status).toBe('resolved')
+    expect(readFileSync(file, 'utf8')).toBe('after')
+  },
+)
+
 it('创建和编辑均限制工作区路径、链接及文件种类，执行前再次检查父目录', async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'restricted-'))
   const repo = join(root.path, 'repo')
@@ -169,8 +224,9 @@ it('创建和编辑均限制工作区路径、链接及文件种类，执行前�
     '../outside.ts',
     'alias/new.ts',
     'absent/new.ts',
-    '.env',
-    'node_modules/a.ts',
+    'sub/../../outside.ts',
+    './..',
+    'a\0b',
     source,
   ])
     expect((await create.prepare({ path, content: '' }, ctx)).status).toBe('rejected')
@@ -429,7 +485,7 @@ it('同一文件的队列等待不会阻止其他文件，等待期间取消的�
   }
 })
 
-function fileCreation(db: DatabaseSync, resource: ProjectWorkspace) {
+function fileCreation(db: DatabaseSync, workspace: Workspace) {
   const model = toolModel('create_file', { path: 'a.ts', content: 'a' })
 
   function open() {
@@ -441,7 +497,7 @@ function fileCreation(db: DatabaseSync, resource: ProjectWorkspace) {
       async resolveProfile() {
         return {
           instructions: '创建项目文件',
-          resource,
+          workspace,
           tools: { create_file: 'allow' },
           defaultModel: model,
         }
@@ -457,13 +513,13 @@ function fileCreation(db: DatabaseSync, resource: ProjectWorkspace) {
 it('关闭时仍在同文件队列中等待的创建操作记录已停止，重启后无需核对或重写', async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'close-file-'))
   using db = new DatabaseSync(':memory:')
-  const resource = await openWorkspace(root.path)
-  const { model, open } = fileCreation(db, resource)
+  const workspace = await openWorkspace(root.path)
+  const { model, open } = fileCreation(db, workspace)
   const queued = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const applyCreate = resource.applyCreate
+  const applyCreate = workspace.applyCreate
 
-  resource.applyCreate = async (input, context, data) => {
+  workspace.applyCreate = async (input, context, data) => {
     const block = context.getHarnessToolState(createFileWriteQueue)(
       join(realpathSync(root.path), input.path),
       () => release.promise,
@@ -485,8 +541,8 @@ it('关闭时仍在同文件队列中等待的创建操作记录已停止，重�
   expect(model.doStreamCalls).toHaveLength(1)
   expect(readdirSync(root.path)).toEqual([])
 
-  const check = vi.spyOn(resource, 'matchesCreate')
-  const write = vi.spyOn(resource, 'applyCreate')
+  const check = vi.spyOn(workspace, 'matchesCreate')
+  const write = vi.spyOn(workspace, 'applyCreate')
   await using next = open()
   const pause = await getPause(next, session.id)
   assert.ok(pause?.reason === 'tool-interruption')
@@ -517,12 +573,12 @@ it('关闭时仍在同文件队列中等待的创建操作记录已停止，重�
 it('关闭期间创建工具抛出未知错误，重启后仅核对，不重放写入', async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'close-unknown-'))
   using db = new DatabaseSync(':memory:')
-  const resource = await openWorkspace(root.path)
-  const { model, open } = fileCreation(db, resource)
+  const workspace = await openWorkspace(root.path)
+  const { model, open } = fileCreation(db, workspace)
   const started = Promise.withResolvers<void>()
   let attempts = 0
 
-  resource.applyCreate = async (_input, { signal }) => {
+  workspace.applyCreate = async (_input, { signal }) => {
     attempts++
     started.resolve()
     await once(signal, 'abort')
@@ -537,7 +593,7 @@ it('关闭期间创建工具抛出未知错误，重启后仅核对，不重放�
   await first.close()
   await failed
 
-  const check = vi.spyOn(resource, 'matchesCreate')
+  const check = vi.spyOn(workspace, 'matchesCreate')
   await using next = open()
   const pause = await getPause(next, session.id)
   assert.ok(pause?.reason === 'tool-interruption')
@@ -571,10 +627,10 @@ it('关闭期间创建工具抛出未知错误，重启后仅核对，不重放�
 it('文件已发布后回执写入失败，首次核对出现技术故障，再次继续可确认且不重放创建', async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'retry-check-'))
   using db = new DatabaseSync(':memory:')
-  const resource = await openWorkspace(root.path)
-  const write = vi.spyOn(resource, 'applyCreate')
-  const check = vi.spyOn(resource, 'matchesCreate').mockRejectedValueOnce(new Error('临时读取错误'))
-  const { open, model } = fileCreation(db, resource)
+  const workspace = await openWorkspace(root.path)
+  const write = vi.spyOn(workspace, 'applyCreate')
+  const check = vi.spyOn(workspace, 'matchesCreate').mockRejectedValueOnce(new Error('临时读取错误'))
+  const { open, model } = fileCreation(db, workspace)
   await using h = open()
   const session = await h.createSession({ profileId: 'project' })
   db.exec(`
@@ -627,7 +683,7 @@ function createEditor(root: string, db: DatabaseSync, model: ReturnType<typeof s
     async resolveProfile() {
       return {
         instructions: '编辑项目文件',
-        resource: await openWorkspace(root),
+        workspace: await openWorkspace(root),
         tools: { read_file: 'allow', edit_file: 'ask' },
         defaultModel: model,
       }

@@ -8,6 +8,7 @@ import { processToolOutput } from '../src/agent/tool-output.ts'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { batchModel, scriptedModel } from './model.ts'
+import { emptyWorkspace } from './test-workspace.ts'
 
 const reference = z.object({
   truncated: z.literal(true),
@@ -155,7 +156,7 @@ it('内置查询明确超限时直接跳过，模型收到重试提示', async (
     maxToolOutputChars: 256,
     async resolveProfile() {
       return {
-        resource: null,
+        workspace: await emptyWorkspace,
         defaultModel: model,
         instructions: '检索日志',
         tools: {},
@@ -258,7 +259,7 @@ it('同一轮中拒绝转义或匹配上下文引起的超限，模型可重用�
     maxSteps: 4,
     async resolveProfile() {
       return {
-        resource: null,
+        workspace: await emptyWorkspace,
         defaultModel: model,
         instructions: '分析报告',
         tools: { report: 'allow' },
@@ -348,7 +349,7 @@ it('并行调用及准备阶段拒绝各自保存正确的原文，历史和尝�
     maxToolOutputChars: 512,
     async resolveProfile() {
       return {
-        resource: null,
+        workspace: await emptyWorkspace,
         defaultModel: model,
         instructions: '生成报告',
         tools: { report: 'allow', reject: 'ask' },

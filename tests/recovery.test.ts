@@ -14,6 +14,7 @@ import { fileTools } from '../src/tools/files.ts'
 import { openWorkspace } from '../src/workspace/workspace.ts'
 import { batchModel, scriptedModel, toolModel } from './model.ts'
 import { getPause } from './pause.ts'
+import { emptyWorkspace } from './test-workspace.ts'
 
 function open(db: DatabaseSync, model: MockLanguageModelV4, maxSteps = 1) {
   const h = createHarness({
@@ -27,7 +28,7 @@ function open(db: DatabaseSync, model: MockLanguageModelV4, maxSteps = 1) {
         instructions: '恢复测试',
         defaultModel: model,
         tools: {},
-        resource: null,
+        workspace: await emptyWorkspace,
       }
     },
   })
@@ -46,7 +47,7 @@ function readScenario(db: DatabaseSync, model: MockLanguageModelV4, permission: 
   const resolveProfile = vi.fn(async () => ({
     defaultModel: model,
     instructions: '测试',
-    resource: null,
+    workspace: await emptyWorkspace,
     tools: { read: permission },
   }))
 
@@ -125,7 +126,7 @@ it.each([
 
 it('审批接手后连续两次在工具启动前退出，原批准仅用于原调用，旧执行方不能接手', async () => {
   using db = new DatabaseSync(':memory:')
-  const model = toolModel('submit', { order: '701' })
+  const model = toolModel('submit', { requestId: '701' })
   const prepare = vi.fn(async () => ({
     status: 'prepared' as const,
     recoveryData: 'operation-1',
@@ -133,10 +134,10 @@ it('审批接手后连续两次在工具启动前退出，原批准仅用于原�
   const execute = vi.fn(async () => ({ type: 'text' as const, value: '已提交' }))
   const reconcile = vi.fn(async () => ({ status: 'unresolved' as const, reason: '未知' }))
   const submit = defineTool({
-    description: '提交订单',
+    description: '提交请求',
     hasSideEffects: true,
     inputSchema: z.strictObject({
-      order: z.string(),
+      requestId: z.string(),
     }),
     prepare,
     execute,
@@ -154,7 +155,7 @@ it('审批接手后连续两次在工具启动前退出，原批准仅用于原�
           instructions: '测试',
           defaultModel: model,
           tools: { submit: 'ask' },
-          resource: null,
+          workspace: await emptyWorkspace,
         }
       },
     })
@@ -238,7 +239,7 @@ it('审批接手后连续两次在工具启动前退出，原批准仅用于原�
   expect(attempts?.[0]?.resumedPauseId).not.toBe(pause.pauseId)
   expect(prepare).toHaveBeenCalledTimes(1)
   expect(execute).toHaveBeenCalledExactlyOnceWith(
-    { order: '701' },
+    { requestId: '701' },
     expect.anything(),
     'operation-1',
   )
@@ -751,7 +752,7 @@ it('重启沿用读取快照，历史读取不能授权编辑，模型显式重�
   using root = mkdtempDisposableSync(join(tmpdir(), 'snapshot-'))
   const file = join(root.path, 'config.ts')
   writeFileSync(file, 'const retries = 3')
-  const resource = await openWorkspace(root.path)
+  const workspace = await openWorkspace(root.path)
   const path = 'config.ts'
   const model = scriptedModel((prompt) => {
     const results = prompt.filter(item => item.role === 'tool')
@@ -797,7 +798,7 @@ it('重启沿用读取快照，历史读取不能授权编辑，模型显式重�
         return {
           defaultModel: model,
           instructions: '修改配置',
-          resource,
+          workspace,
           tools: { read_file: 'allow', edit_file: 'ask' },
         }
       },

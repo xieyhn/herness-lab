@@ -1,8 +1,9 @@
 import type { Model, ModelRef } from './agent/model-catalog.ts'
 import type { PreparedRun } from './agent/session.ts'
 import type { SessionCatalog, TurnSnapshot } from './agent/store.ts'
-import type { ToolDefinitions } from './agent/tool-catalog.ts'
+import type { ToolDefinitions, ToolSessionContext } from './agent/tool-catalog.ts'
 import type { ToolPolicies } from './agent/tool-plan.ts'
+import type { Workspace } from './workspace/workspace.ts'
 import { streamText } from 'ai'
 import { runAgentLoop } from './agent/agent-loop.ts'
 import { createModelCatalog } from './agent/model-catalog.ts'
@@ -10,25 +11,25 @@ import { createRuntime } from './agent/runtime.ts'
 import { profileIdSchema } from './agent/store.ts'
 import { createToolCatalog, createToolStateStore } from './agent/tool-catalog.ts'
 
-export interface Profile<Inputs, Resource> {
-  resource: Resource
+export interface Profile<Inputs> {
+  workspace: Workspace
   instructions: string
-  tools: ToolPolicies<Inputs, Resource>
+  tools: ToolPolicies<Inputs>
   defaultModel: Model
   additionalModels?: Model[]
 }
 
-interface HarnessOptions<Inputs, Resource> {
+interface HarnessOptions<Inputs> {
   sessionCatalog: SessionCatalog
   models: Model[]
-  tools: ToolDefinitions<Inputs, Resource>
-  resolveProfile: (profileId: string, signal: AbortSignal) => Promise<Profile<NoInfer<Inputs>, Resource>>
+  tools: ToolDefinitions<Inputs>
+  resolveProfile: (profileId: string, signal: AbortSignal) => Promise<Profile<NoInfer<Inputs>>>
   maxSteps?: number
   maxConcurrentTools?: number
   maxToolOutputChars?: number
 }
 
-export function createHarness<Inputs extends Record<string, unknown>, Resource>({
+export function createHarness<Inputs extends Record<string, unknown>>({
   sessionCatalog,
   models,
   tools,
@@ -36,7 +37,7 @@ export function createHarness<Inputs extends Record<string, unknown>, Resource>(
   maxSteps = 3,
   maxConcurrentTools = 4,
   maxToolOutputChars = 8000,
-}: HarnessOptions<Inputs, Resource>): ReturnType<typeof createRuntime> {
+}: HarnessOptions<Inputs>): ReturnType<typeof createRuntime> {
   if (!Number.isSafeInteger(maxConcurrentTools) || maxConcurrentTools < 1)
     throw new RangeError('maxConcurrentTools 必须是正整数')
   // 预算还需容纳结果 ID、格式、字符数和模型可用的错误提示。
@@ -58,18 +59,26 @@ export function createHarness<Inputs extends Record<string, unknown>, Resource>(
     return { profile, model, ref }
   }
 
+  function bindProfileTools(
+    profile: Profile<Inputs>,
+    context: ToolSessionContext,
+    original?: TurnSnapshot,
+  ) {
+    return selectTools(profile.tools, {
+      ...context,
+      workspace: profile.workspace,
+      getHarnessToolState,
+      maxToolOutputChars,
+    }, original?.toolPolicies)
+  }
+
   return createRuntime(sessionCatalog, {
     // 外部结果可独立核对，继续轮次时才需要原模型。
     async prepareReconciliation(context, snapshot) {
       const profile = await resolveProfile(context.profileId, context.signal)
       context.signal.throwIfAborted()
 
-      return selectTools(profile.tools, {
-        ...context,
-        resource: profile.resource,
-        maxToolOutputChars,
-        getHarnessToolState,
-      }, snapshot.toolPolicies).getTool
+      return bindProfileTools(profile, context, snapshot).getTool
     },
 
     async resolveModel(profileId, signal, model): Promise<ModelRef> {
@@ -91,12 +100,7 @@ export function createHarness<Inputs extends Record<string, unknown>, Resource>(
         ? source.snapshot
         : undefined
 
-      const { modelTools, getTool, toolPolicies } = selectTools(profile.tools, {
-        ...context,
-        getHarnessToolState,
-        maxToolOutputChars,
-        resource: profile.resource,
-      }, original?.toolPolicies)
+      const { modelTools, getTool, toolPolicies } = bindProfileTools(profile, context, original)
 
       const snapshot: TurnSnapshot = original ?? {
         model: ref,

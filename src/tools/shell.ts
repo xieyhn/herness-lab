@@ -1,10 +1,7 @@
-import type { ToolContext, ToolOutput, ToolPreparation } from '../agent/tool-catalog.ts'
-import type { ProjectWorkspace } from '../workspace/workspace.ts'
+import type { ToolOutput, ToolPreparation } from '../agent/tool-catalog.ts'
 import z from 'zod'
 import { defineTool } from '../agent/tool-catalog.ts'
 import { executeShell } from '../shell/execute.ts'
-
-type Context = ToolContext<ProjectWorkspace>
 
 const inputSchema = z.strictObject({
   command: z.string().refine(command =>
@@ -26,8 +23,8 @@ export const shell = defineTool({
   hasSideEffects: true,
   executionMode: 'exclusive',
 
-  async prepare({ command }, { resource }: Context): Promise<ToolPreparation> {
-    const plan = await resource.prepareShell(command)
+  async prepare({ command }, { workspace }): Promise<ToolPreparation> {
+    const plan = await workspace.prepareShell(command)
     if (!plan) {
       return {
         status: 'rejected',
@@ -49,8 +46,8 @@ export const shell = defineTool({
     }
   },
 
-  async execute({ command }, { resource, signal }: Context, recoveryData): Promise<ToolOutput> {
-    const plan = await resource.prepareShell(command)
+  async execute({ command }, { workspace, signal }, recoveryData): Promise<ToolOutput> {
+    const plan = await workspace.prepareShell(command)
     if (!plan || plan.recoveryData !== recoveryData)
       return { type: 'error-text', value: '工作区或命令执行计划已变化，操作未执行。' }
 

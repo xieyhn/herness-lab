@@ -12,6 +12,7 @@ import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { scriptedModel } from './model.ts'
 import { getPause } from './pause.ts'
+import { emptyWorkspace } from './test-workspace.ts'
 
 const padding = 'x'.repeat(6000)
 const detail = '失败原因是连接中断'
@@ -44,7 +45,7 @@ function reports() {
       async resolveProfile() {
         return {
           defaultModel: model,
-          resource: null,
+          workspace: await emptyWorkspace,
           instructions: '检查报告',
           tools: {
             report: ({ refresh }) => refresh ? 'ask' : 'allow',
@@ -365,7 +366,7 @@ it('恢复和新轮次都忽略宿主同名工具、固定权限和动态权限�
     async resolveProfile() {
       return {
         defaultModel: model,
-        resource: null,
+        workspace: await emptyWorkspace,
         instructions: '查看历史报告',
         tools: { read_tool_output: 'deny', search_tool_output: decide },
       }
@@ -409,7 +410,7 @@ it('宿主不再提供任何业务工具时，模型仍可使用两个内置工�
     async resolveProfile() {
       return {
         defaultModel: model,
-        resource: null,
+        workspace: await emptyWorkspace,
         instructions: '查看历史报告',
         tools: {},
       }

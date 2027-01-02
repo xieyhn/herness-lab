@@ -9,6 +9,7 @@ import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { createSqliteToolWriter } from '../src/storage/sqlite-tools.ts'
 import { batchModel } from './model.ts'
+import { emptyWorkspace } from './test-workspace.ts'
 
 async function setup({ name = 'allowed', duplicateId = false, count = 1 } = {}) {
   const db = new DatabaseSync(':memory:')
@@ -37,8 +38,8 @@ async function setup({ name = 'allowed', duplicateId = false, count = 1 } = {}) 
 
   const tools = { allowed: tool, hidden: tool }
 
-  const profile: Profile<ToolInputs<typeof tools>, unknown> = {
-    resource: {},
+  const profile: Profile<ToolInputs<typeof tools>> = {
+    workspace: await emptyWorkspace,
     instructions: 'v1',
     tools: { allowed: 'allow' },
     defaultModel: model,
@@ -264,7 +265,7 @@ it('名单外工具不可查找，SDK 的错误结果会送回模型', async () 
     sessionId: session.id,
     profileId: session.profileId,
     signal: new AbortController().signal,
-    resource: profile.resource,
+    workspace: profile.workspace,
   })
 
   expect(getTool('hidden')).toBeUndefined()
@@ -299,7 +300,7 @@ it('同一步混合允许、审批、拒绝时，保存全部判定后暂停，�
   const inputs: number[] = []
   profile.tools.allowed = async ({ n }, context) => {
     inputs.push(n)
-    if (context.sessionId !== session.id || context.profileId !== 'demo' || context.resource !== profile.resource)
+    if (context.sessionId !== session.id || context.profileId !== 'demo' || context.workspace !== profile.workspace)
       throw new Error('上下文错误')
     if (n === 2)
       return 'allow'
@@ -494,7 +495,7 @@ it('修改固定权限对象只影响下次选取的工具', async () => {
     getSessionToolState: createToolStateStore(),
     sessionId: session.id,
     profileId: session.profileId,
-    resource: profile.resource,
+    workspace: profile.workspace,
     signal: new AbortController().signal,
   }
   const before = catalog.selectTools(profile.tools, context)

@@ -6,6 +6,7 @@ import { defineTool } from '../src/agent/tool-catalog.ts'
 import { createHarness } from '../src/harness.ts'
 import { createSqliteSessionCatalog } from '../src/storage/sqlite-catalog.ts'
 import { batchModel } from './model.ts'
+import { emptyWorkspace } from './test-workspace.ts'
 
 type Name = 'read' | 'write'
 
@@ -44,7 +45,7 @@ function setup(names: Name[], work: (n: number) => Promise<void>, limit = 2) {
 
     async resolveProfile() {
       return {
-        resource: {},
+        workspace: await emptyWorkspace,
         instructions: '测试',
         tools: {
           read: 'allow',
