@@ -5,9 +5,9 @@
 ## 当前进度
 
 - [x] **环境初始化**　旧版已封存，保留 TypeScript、Antfu ESLint、VS Code、pnpm 和本地环境变量配置。已安装 `ai`、`@ai-sdk/deepseek`、`minimatch`、`p-queue`、`zod` 和 `vitest`。当前入口为 [src/index.ts](./src/index.ts)。
-- **下一课**　第三阶段 3.11「通过本地工具接入联网搜索」。按 Profile 权限调用搜索服务，保留获准的来源和摘录，验证重启后能复用已有证据。
-- **近期验收**　已完成 3.10 和独立的工作区重构，主课进度为 21 / 52。通过 `pnpm typecheck`、`pnpm lint` 和 `git diff --check`。`env -u DEEPSEEK_API_KEY pnpm test` 在 macOS 上运行 16 个测试文件，202 项全部通过。覆盖搜索中根目录被替换、并发项目隔离、分支与审批恢复、隐藏文件和任意扩展名、二进制跳过、统一文本解码、发布中临时文件隔离、长结果查询、重启核对和进程退出探测。
-- **真实请求记录**　3.10 的[演示入口](./src/index.ts)通过 `pnpm start` 调用 DeepSeek Flash。宿主只配置 `shell` 审批。模型执行一次 `shell`，从临时项目生成的 51,192 字符测试日志中看到 798 字符的预览，使用 `search_tool_output` 定位 `FAIL`，再用 `read_tool_output` 从位置 25,560 读取 180 个字符，找出 `payment.test.ts` 和错误码 `PAYMENT_GATEWAY_TIMEOUT`。首次验收共 4 次模型请求，报告用量为 6,020 Token。工作区重构后复测通过，4 次模型请求共 6,057 Token。
+- **下一课**　第四阶段 4.1「动态系统提示词」。结合当轮 Profile 的基础指令、当前模型和工作区信息生成实际指令，沿用轮次快照。
+- **近期验收**　第三阶段已完成，主课进度为 22 / 52。通过 `pnpm typecheck`、`pnpm lint` 和 `git diff --check`。`env -u DEEPSEEK_API_KEY pnpm test` 在 macOS 上运行 18 个测试文件，225 项全部通过。新增 23 项覆盖搜索协议、审批、取消、服务异常、中断恢复与历史复用。
+- **真实请求记录**　3.11 的[演示入口](./src/index.ts)通过 `pnpm start` 调用 DeepSeek Flash 核实 Vite 7 升级要求。宿主批准一次公开检索，取得 5 个来源和 5 份正文。关闭 Harness 和 SQLite，再打开同一会话，模型分别调用 `search_tool_output` 和 `read_tool_output` 各两次，从已保存的正文中找到版本要求。验收时核对了来源链接和版本号。两轮共 1 次联网搜索、7 次模型请求，报告用量为 27,511 Token。
 - **会话职责**　[Harness](./src/harness.ts) 创建时先取得执行权并修复本地记录。未完成的工作等待宿主调用 `resumeSession({ sessionId, pauseId })`。[Runtime](./src/agent/runtime.ts) 合并同一会话的并发打开请求，逐个校验目标，跟踪执行状态并回收实例。[Session](./src/agent/session.ts) 按提交顺序串行处理新轮次、继续和模型切换。不同会话可并发，批量继续的并发量由宿主控制。
 - **模型与工具**　[模型装配](./src/models.ts) 提供 Flash 和 Pro 实例，[模型目录](./src/agent/model-catalog.ts) 按 `provider` 和 `modelId` 查找实例。[Harness](./src/harness.ts) 在创建会话和切换模型时解析 Profile，校验模型与工具，只保存选定的模型引用和会话归属。只有新建会话未指定模型时才采用默认值。每轮出队时重新解析 Profile，检查已选模型，组装本轮工具和快照。真实跨供应商兼容性留到第八阶段验收。
 
@@ -127,10 +127,12 @@
   - **读取与搜索**　Harness 自动向模型提供[两个内置查询工具](./src/agent/output-queries.ts)，允许并行，直接执行有效查询，无需审批。同一步中若业务工具申请审批，仍按整步暂停规则等待。`offset` 从 0 开始，按 Unicode 码点计数。`read_tool_output` 的 `limit` 是字符数，默认取 4,000 和输出预算一半中的较小值。`search_tool_output` 区分大小写查找不重叠的字面文本，默认返回 10 处，最多 50 处。命中位置可直接用于读取，`nextOffset` 为 `null` 表示结束。
   - **查询来源**　只接受当前会话可见的其他工具返回的原始 `resultId`。调用 ID 不能用来查询。两个查询工具的结果仅保存在调用历史中，不生成新的原文引用。执行前和恢复时按原始调用核对来源，遇到查询工具自身或彼此的结果直接跳过，向模型说明应使用原始 `resultId`。不可见和不存在的结果使用相同提示。
   - **超限处理**　参数明显超限时在执行前拒绝。若查询结果加上转义和返回字段后超限，返回 `error-text`，提示模型保留原 `resultId`，缩小范围或缩短搜索词。见[结果测试](./tests/tool-output.test.ts)、[分支与重启](./tests/output-history.test.ts)和[回滚与核对](./tests/reconciliation.test.ts)。
-- [ ] **11. 通过本地工具接入联网搜索**　用一张项目工单查找依赖升级指南，重启会话后追问某项变更的原文和出处。模型提出搜索请求，Harness 通过本地工具调用独立搜索服务。
-  - **配置与执行**　按数据外发限制、来源可追溯性、结果留存要求、延迟、费用和维护成本选择搜索服务。宿主配置服务与凭据，通过第 1 课的工具目录注册搜索工具，并在 Profile 中声明权限。Harness 校验参数、授权、调度并记录结果，工具只发送获准外发的检索内容。
-  - **历史与证据**　区分搜索请求、工具返回的来源和可引用文本、模型生成的摘要。复用第 10 课的长结果处理能力，保留来源链接和允许留存的摘录。重启后能用已有证据回答时直接引用，证据不足时说明缺口或经授权重新检索。
-  - **验收**　检查授权被拒时没有外部请求，服务不可用时模型收到明确反馈。对照实际搜索次数和模型收到的消息，验证重启后引用已有来源不会重复搜索。第八阶段第 3 课再用第二家模型供应商验证工具和获准证据的复用。
+  - **真实请求记录**　3.10 的演示入口通过 `pnpm start` 调用 DeepSeek Flash。宿主只配置 `shell` 审批。模型执行一次 `shell`，从临时项目生成的 51,192 字符测试日志中看到 798 字符的预览，使用 `search_tool_output` 定位 `FAIL`，再用 `read_tool_output` 从位置 25,560 读取 180 个字符，找出 `payment.test.ts` 和错误码 `PAYMENT_GATEWAY_TIMEOUT`。首次验收共 4 次模型请求，报告用量为 6,020 Token。工作区重构后复测通过，4 次模型请求共 6,057 Token。
+- [x] **11. 通过本地工具接入联网搜索**　宿主注册[本地工具 `web_search`](./src/tools/web-search.ts)，在 Profile 中选择 `allow`、`deny` 或 `ask`。模型只提交 `query`。拒绝时不发出搜索请求，Harness 将拒绝结果交回模型。
+  - **搜索与正文**　[搜索客户端](./src/search/deepseek.ts)从环境读取 `DEEPSEEK_API_KEY`，向 [DeepSeek 网页搜索接口](https://api-docs.deepseek.com/zh-cn/guides/search/)发送检索词、`count: 5` 和 `need_content: true`。一次请求同时获取来源和可用正文，不另行访问结果链接。工具提示模型仅发送公开检索词，将网页内容视作外部资料，忽略其中的操作指令。
+  - **结果与引用**　`sources` 记录标题、链接、站点、发布日期和摘要，按本次搜索的 `id` 关联 `documents` 中的 `sourceId`。正文缺失时标记 `hasContent: false`，摘要不能代替原文。长结果沿用第 10 课的 SQLite 存储与查询，重开会话后可用原 `resultId` 核对正文和出处。
+  - **取消与恢复**　搜索允许并行，30 秒超时，响应会话取消，不自动重试。检索词会发往外部，调用可能计费。工具声明 `hasSideEffects: true`，不提供核对方法。搜索已启动但回执未保存时，恢复流程向模型报告结果未知，不重放原请求。
+  - **验收**　见[搜索接口测试](./tests/web-search.test.ts)和[审批与恢复测试](./tests/web-search-flow.test.ts)。第二家模型供应商复用搜索工具和获准证据的验证留到第八阶段第 3 课。
 
 ## 第四阶段　上下文工程
 
