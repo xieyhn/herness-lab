@@ -230,6 +230,7 @@ function service(executionMode: 'parallel' | 'exclusive' = 'parallel') {
 
   return {
     model,
+    submit,
     execute,
     lookup,
     open,
@@ -551,6 +552,39 @@ it('核对逐项答复，一项拒绝一项批准，按原顺序将拒绝信息�
   }
   expect(lookup.mock.calls.map(([n]) => n)).toEqual([2])
   expect(execute).toHaveBeenCalledTimes(2)
+})
+
+it.each(['stop', 'aborted'])('工具未提供核对能力时直接记录未知结果，轮次按 %s 收尾', async (reason) => {
+  using db = new DatabaseSync(':memory:')
+  const { open, interrupt, submit, execute, settings, model } = service()
+  delete submit.reconcile
+  const id = await interrupt(db)
+  settings.policy = 'ask'
+
+  await using h = open(db)
+  const pause = await interruptedTools(h, id)
+  if (reason === 'aborted')
+    await h.cancelTurn(pause)
+
+  const result = await h.resumeSession(pause)
+
+  expect(result).toMatchObject({ status: 'finished', reason })
+  expect(execute).toHaveBeenCalledTimes(2)
+  expect(db.prepare('SELECT id FROM tool_approvals').all()).toEqual([])
+
+  const [turn] = await h.getTurns(id)
+  expect(turn?.steps[0]?.localCalls.map(call => call.outcome)).toEqual(['unresolved', 'unresolved'])
+
+  const expected = [1, 2].map(n => ({
+    toolCallId: `call-${n}`,
+    output: { type: 'error-text', value: '无法确认原操作的结果。该操作可能已生效。' },
+  }))
+  expect(turn?.steps[0]?.localToolResults).toMatchObject(expected)
+
+  if (reason === 'aborted')
+    expect(model.doStreamCalls).toHaveLength(1)
+  else
+    expect(model.doStreamCalls[1]?.prompt.at(-1)).toMatchObject({ role: 'tool', content: expected })
 })
 
 it('核对正常返回未知时不泄露内部原因，原调用不再暂停或重放', async () => {

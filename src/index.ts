@@ -2,18 +2,20 @@ import type { RecordedToolCall } from './agent/approvals.ts'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempDisposableSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { hasPendingApproval } from './agent/approvals.ts'
 import { createHarness } from './harness.ts'
 import { flash } from './models.ts'
 import { createSqliteSessionCatalog } from './storage/sqlite-catalog.ts'
 import { fileTools } from './tools/files.ts'
+import { shell } from './tools/shell.ts'
 import { openWorkspace } from './workspace/workspace.ts'
 
 const path = 'config.ts'
 const initial = 'export const retries = 3'
 const target = 'export const retries = 5'
+const checkCommand = `node --check ${path}`
 
 const instructions = [
   '每一步只调用一个工具，必须等待本步结果再继续。',
@@ -25,10 +27,11 @@ const prompt = [
   `第一步用 create_file 创建 ${path}，内容严格为“${initial}”，不包含引号、分号或代码围栏。`,
   '第二步用 read_file 读取它。',
   '第三步用 edit_file 把“retries = 3”精确替换为“retries = 5”。',
-  '最后报告结果。',
+  `第四步用 shell 执行命令“${checkCommand}”检查语法，不要添加其他命令或参数。`,
+  '最后报告变更和语法检查结果。',
 ].join('')
 
-// 演示宿主只批准临时项目中这两种变更。真实应用由经过认证的审批人查看预览并决定。
+// 演示宿主只批准这两项文件变更和固定的语法检查。
 function review(call: RecordedToolCall, file: string): string {
   assert.ok(call.approvalRequest?.purpose === 'execute' && call.preview)
 
@@ -37,8 +40,7 @@ function review(call: RecordedToolCall, file: string): string {
     assert.equal(input.path, path)
     assert.equal(input.content.trim(), initial)
   }
-  else {
-    assert.equal(call.toolName, 'edit_file')
+  else if (call.toolName === 'edit_file') {
     const input = fileTools.edit_file.inputSchema.parse(call.input)
     assert.equal(input.path, path)
     assert.equal(input.edits.length, 1)
@@ -50,8 +52,14 @@ function review(call: RecordedToolCall, file: string): string {
     assert.equal(current.trim(), initial)
     assert.equal(current.replace(edit.oldText, () => edit.newText).trim(), target)
   }
+  else {
+    assert.equal(call.toolName, 'shell')
+    const input = shell.inputSchema.parse(call.input)
+    assert.equal(input.command, checkCommand)
+    assert.equal(readFileSync(file, 'utf8').trim(), target)
+  }
 
-  console.log(`\n批准变更 · ${call.toolName} · ${path}\n${call.preview}`)
+  console.log(`\n批准操作 · ${call.toolName} · ${path}\n${call.preview}`)
   return call.approvalRequest.id
 }
 
@@ -61,13 +69,20 @@ async function main(): Promise<void> {
   mkdirSync(project)
 
   const file = join(project, path)
-  const workspace = await openWorkspace(project)
+  const workspace = await openWorkspace(project, {
+    shell: {
+      env: {
+        PATH: dirname(process.execPath),
+        SystemRoot: process.env.SystemRoot,
+      },
+    },
+  })
   using db = new DatabaseSync(join(root.path, 'session.sqlite'))
   const harness = createHarness({
     sessionCatalog: createSqliteSessionCatalog(db),
     models: [flash],
-    tools: fileTools,
-    maxSteps: 5,
+    tools: { ...fileTools, shell },
+    maxSteps: 6,
 
     async resolveProfile(profileId: string) {
       assert.equal(profileId, 'demo')
@@ -80,6 +95,7 @@ async function main(): Promise<void> {
           create_file: 'ask',
           read_file: 'allow',
           edit_file: 'ask',
+          shell: 'ask',
         },
       }
     },
@@ -117,8 +133,21 @@ async function main(): Promise<void> {
     assert.ok(saved)
 
     const calls = saved.steps.flatMap(step => step.localCalls)
-    assert.deepEqual(calls.map(call => call.toolName), ['create_file', 'read_file', 'edit_file'])
+    assert.deepEqual(calls.map(call => call.toolName), [
+      'create_file',
+      'read_file',
+      'edit_file',
+      'shell',
+    ])
     assert.ok(calls.every(call => call.outcome === 'returned'))
+
+    const results = saved.steps.flatMap(step => step.localToolResults)
+    const check = results.find(result => result.toolName === 'shell')
+    assert.partialDeepStrictEqual(check?.output, {
+      type: 'json',
+      value: { status: 'exited', exitCode: 0 },
+    })
+    console.log('\n语法检查通过', checkCommand)
 
     const steps = saved.steps.map(step => ({
       step: step.stepNo,

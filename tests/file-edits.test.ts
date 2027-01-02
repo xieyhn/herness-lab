@@ -69,7 +69,7 @@ it('创建只发布完整的新文件，已有目标拒绝覆盖，核对不会�
   const ctx = await context(root.path)
   const file = join(root.path, 'a.ts')
   const input = { path: 'a.ts', content: 'const value = 1\n' }
-  assert.ok(create.prepare)
+  assert.ok(create.prepare && create.reconcile)
   const prepared = await create.prepare(input, ctx)
   assert.ok(prepared.status === 'prepared')
   expect(prepared.preview).toContain('+const value = 1')
@@ -118,8 +118,8 @@ it('同一文件和目标版本下，创建和编辑不能互用执行或核对�
   const editor = getTool('edit_file')
   assert.ok(reader && !reader.hasSideEffects)
   expect(reader).not.toHaveProperty('reconcile')
-  assert.ok(creator?.hasSideEffects && creator.prepare)
-  assert.ok(editor?.hasSideEffects && editor.prepare)
+  assert.ok(creator?.hasSideEffects && creator.prepare && creator.reconcile)
+  assert.ok(editor?.hasSideEffects && editor.prepare && editor.reconcile)
 
   const file = join(root.path, 'a.ts')
   const creation = { path: 'a.ts', content: 'new' }
@@ -357,6 +357,7 @@ it.each(['utf8', 'utf16le', 'utf16be'])('多处替换基于同一原文，保留
   expect((await edit.execute(input, ctx, recoveryData)).type).toBe('json')
   expect(statSync(file).mode).toBe(mode)
   expect(readFileSync(file)).toEqual(encode('third\r\nnext\r\nsecond\n末尾'))
+  assert.ok(edit.reconcile)
   expect((await edit.reconcile(input, ctx, recoveryData)).status).toBe('resolved')
 })
 
@@ -378,7 +379,7 @@ it('超出预览范围的更改也会使原编辑计划失效，用户恢复原�
   expect(readFileSync(file, 'utf8')).toBe(`${original}external`)
 
   writeFileSync(file, original)
-  assert.ok(edit.prepare)
+  assert.ok(edit.prepare && edit.reconcile)
   expect((await edit.prepare(input, ctx)).status).toBe('rejected')
   expect((await edit.reconcile(input, ctx, recoveryData)).status).toBe('unresolved')
 })

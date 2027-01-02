@@ -1,4 +1,5 @@
 import type { FileHandle } from 'node:fs/promises'
+import type { ShellCommand, ShellOptions } from '../shell/config.ts'
 import type { TextEdit } from './text-edits.ts'
 import { Buffer } from 'node:buffer'
 import { hash } from 'node:crypto'
@@ -6,7 +7,8 @@ import { constants } from 'node:fs'
 import { lstat, open, opendir, realpath, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import z from 'zod'
-import { FileChangeError, FileUnavailableError } from './errors.ts'
+import { resolveShellConfig } from '../shell/config.ts'
+import { FileChangeError, FileUnavailableError, isFileUnavailable } from './errors.ts'
 import { assertCanCreateFile, createFileWriteQueue, publishFile } from './file-writes.ts'
 import { applyTextEdits, decodeFile, previewLines } from './text-edits.ts'
 
@@ -57,16 +59,52 @@ function createFileReadVersions(): Map<string, string> {
   return new Map()
 }
 
-export async function openWorkspace(root: string) {
+interface WorkspaceOptions {
+  shell?: ShellOptions
+}
+
+interface ShellPlan {
+  execution: ShellCommand
+  recoveryData: string
+}
+
+export async function openWorkspace(root: string, options: WorkspaceOptions = {}) {
   const base = await realpath(root)
   const identity = await stat(base, { bigint: true })
   if (!identity.isDirectory())
     throw new Error('项目目录不可用')
 
+  const shell = options.shell && resolveShellConfig(options.shell)
+
   async function checkRoot(): Promise<void> {
     const current = await lstat(base, { bigint: true })
     if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino)
       throw new FileUnavailableError()
+  }
+
+  async function prepareShell(command: string): Promise<ShellPlan | null> {
+    if (!shell)
+      return null
+
+    try {
+      await checkRoot()
+      if (await realpath(base) !== base)
+        return null
+    }
+    catch (error) {
+      if (isFileUnavailable(error))
+        return null
+      throw error
+    }
+
+    // 审批绑定工作区身份、原命令和宿主配置。恢复记录只保存摘要，不保存环境变量。
+    const execution = { ...shell, cwd: base, command }
+    const recoveryData = hash('sha256', [
+      identity.dev,
+      identity.ino,
+      JSON.stringify(execution),
+    ].join('\0'))
+    return { execution, recoveryData }
   }
 
   function target(path: string) {
@@ -316,6 +354,7 @@ export async function openWorkspace(root: string) {
   }
 
   return {
+    prepareShell,
     files: (signal: AbortSignal) => walk('', 0, signal),
     lines,
     readText,

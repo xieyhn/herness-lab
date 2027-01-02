@@ -7,7 +7,7 @@ export type ToolCallReconciliationOutcome
   = { status: 'resolved', output: ToolOutput }
     | { status: 'unresolved', reason: string }
 
-function unresolved(value: string): ReconciliationResult {
+function unresolved(value = '无法确认原操作的结果。该操作可能已生效。'): ReconciliationResult {
   return {
     status: 'unresolved',
     output: { type: 'error-text', value },
@@ -19,26 +19,31 @@ async function reconcileCall(
   getTool: GetTool,
   signal: AbortSignal,
 ): Promise<ReconciliationResult | { status: 'approval-required' }> {
-  const access = await recheckTool(call, getTool)
+  const denied = '当前权限不允许核对。原操作可能已生效，结果未知。'
+  const tool = getTool(call.toolName)
+  if (!tool?.hasSideEffects)
+    return unresolved(denied)
+  if (!tool.reconcile)
+    return unresolved()
+
+  const access = await recheckTool(call, tool)
   signal.throwIfAborted()
 
-  if (access.action === 'ask')
+  if (access === 'ask')
     return { status: 'approval-required' }
-  if (access.action === 'rejected')
+  if (access === 'rejected')
     return unresolved('用户拒绝核对。原操作可能已生效，结果未知。')
-  if (access.action === 'deny')
-    return unresolved('当前权限不允许核对。原操作可能已生效，结果未知。')
-  if (!access.tool.hasSideEffects)
-    throw new Error('核对工具与原调用不一致')
+  if (access === 'deny')
+    return unresolved(denied)
 
   // 外部异常交给本次恢复的调用方。只有正常返回的未知结果才能结束这次调用。
-  const result = await access.tool.reconcile(
+  const result = await tool.reconcile(
     structuredClone(call.input),
     structuredClone(call.recoveryData),
   )
   signal.throwIfAborted()
   if (result.status === 'unresolved')
-    return unresolved('无法确认原操作的结果。该操作可能已生效。')
+    return unresolved()
 
   return {
     status: 'reconciled',

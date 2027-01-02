@@ -52,7 +52,7 @@ interface BoundToolWithSideEffects extends ToolBinding {
   hasSideEffects: true
   prepare?: (input: unknown) => Promise<ToolPreparation>
   execute: (input: unknown, recoveryData?: RecoveryData) => Promise<ToolOutput>
-  reconcile: (
+  reconcile?: (
     input: unknown,
     recoveryData?: RecoveryData,
   ) => Promise<ToolCallReconciliationOutcome>
@@ -85,8 +85,8 @@ interface ToolWithSideEffects<Input, Resource> {
     recoveryData?: RecoveryData,
   ) => Promise<ToolOutput>
 
-  // 可以多次查询。只有能确认结果时才返回 resolved，禁止在这里重新执行变更。
-  reconcile: (
+  // 核对只读且可重复。省略时，中断后将无法确认的结果记为 unresolved，不重放变更。
+  reconcile?: (
     input: Input,
     context: ToolContext<Resource>,
     recoveryData?: RecoveryData,
@@ -215,12 +215,15 @@ export function createToolCatalog<Inputs extends Record<string, unknown>, Resour
         ...binding,
         hasSideEffects: true,
         execute: (input, data) => definition.execute(input as Inputs[string], context, data),
-        reconcile: (input, data) => definition.reconcile(input as Inputs[string], context, data),
       }
 
       const prepare = definition.prepare
       if (prepare)
         bound.prepare = input => prepare(structuredClone(input) as Inputs[string], context)
+
+      const reconcile = definition.reconcile
+      if (reconcile)
+        bound.reconcile = (input, data) => reconcile(input as Inputs[string], context, data)
 
       return bound
     }

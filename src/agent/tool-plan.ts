@@ -156,11 +156,7 @@ export function planExecution(plan: ToolCallPlan): ToolAction {
   }
 }
 
-type ToolAccess
-  = { action: 'allow', tool: NonNullable<ReturnType<GetTool>> }
-    | { action: 'deny' }
-    | { action: 'ask' }
-    | { action: 'rejected' }
+type ToolAccess = 'allow' | 'deny' | 'ask' | 'rejected'
 
 export function hasPendingToolWork(call: StoredToolCall): boolean {
   return call.status === 'planned' || call.status === 'started'
@@ -171,7 +167,7 @@ export function needsReconciliation(call: StoredToolCall): boolean {
 }
 
 // 审批只授权指定用途。执行许可不允许直接读取外部回执。
-export async function recheckTool(saved: StoredToolCall, getTool: GetTool): Promise<ToolAccess> {
+export async function recheckTool(saved: StoredToolCall, tool: ReturnType<GetTool>): Promise<ToolAccess> {
   const purpose = needsReconciliation(saved)
     ? 'reconcile'
     : 'execute'
@@ -179,22 +175,21 @@ export async function recheckTool(saved: StoredToolCall, getTool: GetTool): Prom
     ? saved.approvalRequest
     : null
   if (approval?.decision === 'rejected')
-    return { action: 'rejected' }
+    return 'rejected'
   if (approval && !approval.decision)
     throw new TurnConflictError('还有未答复的审批请求')
 
-  const tool = getTool(saved.toolName)
   if (!tool || tool.hasSideEffects !== saved.hasSideEffects || saved.permission === 'deny')
-    return { action: 'deny' }
+    return 'deny'
 
   const current = await tool.decide(saved.input)
   const decision = normalizeDecision(current)
   if (decision.action === 'deny')
-    return { action: 'deny' }
+    return 'deny'
   if (decision.action === 'ask' && !approval)
-    return { action: 'ask' }
+    return 'ask'
 
-  return { action: 'allow', tool }
+  return 'allow'
 }
 
 interface ResumeActions {
@@ -225,13 +220,13 @@ export async function recheckToolCalls(
     if (needsReconciliation(saved))
       throw new TurnConflictError('工具结果尚未确认，禁止重复执行')
 
-    const access = await recheckTool(saved, getTool)
-    if (access.action === 'ask') {
+    const access = await recheckTool(saved, getTool(toolName))
+    if (access === 'ask') {
       approvalRequired.push(toolCallId)
       continue
     }
-    if (access.action !== 'allow') {
-      const output: ToolOutput = access.action === 'rejected'
+    if (access !== 'allow') {
+      const output: ToolOutput = access === 'rejected'
         ? { type: 'error-text', value: '用户拒绝了本次操作，操作未执行。' }
         : deniedOutput()
       skipped.push({ toolCallId, output })
